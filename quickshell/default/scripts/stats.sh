@@ -59,7 +59,7 @@ except Exception:
 " 2>/dev/null)
 [ -z "$temp" ] && temp="NA"
 
-gpu_line=$(nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' ' | tr ',' '|')
+gpu_line=$(nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' ' | tr ',' '|' | awk -F'|' 'BEGIN{OFS="|"} {$2=int($2+0.5); print}')
 [ -z "$gpu_line" ] && gpu_line="NA|NA|NA|NA"
 
 # Every real mounted filesystem (skips virtual/pseudo ones), root first so the
