@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
@@ -31,6 +32,9 @@ PanelWindow {
     property bool colorsOpen: false
     property bool presetsOpen: false
     property var wallpapers: []
+    property var wpeItems: []
+    property string wallTab: "file"
+    property int wpeVolume: 100
 
     // ---- presets: named snapshots of the whole palette (theme/presets.py) ----
     property var presetsDefault: ({ name: "Default", current: true })
@@ -108,7 +112,7 @@ PanelWindow {
     ]
 
     function refreshColors() { colorsDump.running = true }
-    function refreshWallpapers() { wallpaperList.running = true }
+    function refreshWallpapers() { widget.wallTab = "file"; wallpaperList.running = true; wpeList.running = true; wpeModeQuery.running = true }
     function refreshPresets() {
         presetsDefaultProc.running = true
         presetsListProc.running = true
@@ -194,6 +198,38 @@ PanelWindow {
         command: ["python3", widget.themeDir + "/wallpaper.py", "pick"]
         stdout: StdioCollector {}
         onExited: widget.refreshWallpapers()
+    }
+
+    Process {
+        id: wpeList
+        command: ["python3", widget.themeDir + "/wallpaper.py", "wpe-list"]
+        stdout: StdioCollector { id: wpeListCollector }
+        onExited: {
+            try {
+                widget.wpeItems = JSON.parse(wpeListCollector.text)
+                if (widget.wpeItems.some(function (i) { return i.current })) widget.wallTab = "wpe"
+            } catch (e) {}
+        }
+    }
+
+    Process {
+        id: wpeApply
+        stdout: StdioCollector {}
+        onExited: widget.refreshWallpapers()
+    }
+
+    Process {
+        id: wpeModeQuery
+        command: ["python3", widget.themeDir + "/wallpaper.py", "mode"]
+        stdout: StdioCollector { id: wpeModeCollector }
+        onExited: {
+            try { widget.wpeVolume = JSON.parse(wpeModeCollector.text).wpe_volume } catch (e) {}
+        }
+    }
+
+    Process {
+        id: wpeVolumeApply
+        stdout: StdioCollector {}
     }
 
     IpcHandler {
@@ -353,7 +389,55 @@ PanelWindow {
                         color: "#c0caf5"
                     }
 
+                    // ---- tab switch: own picker vs. Wallpaper Engine ----
+                    Row {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Rectangle {
+                            width: (parent.width - 6) / 2
+                            height: 28
+                            radius: 8
+                            color: widget.wallTab === "file" ? "#1793d1" : Qt.rgba(0.478, 0.635, 0.969, 0.15)
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: widget.isGerman ? "Bilder" : "Pictures"
+                                font.family: "JetBrainsMono Nerd Font"
+                                font.pixelSize: 11
+                                color: widget.wallTab === "file" ? "#0f111a" : "#c0caf5"
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: widget.wallTab = "file"
+                            }
+                        }
+
+                        Rectangle {
+                            width: (parent.width - 6) / 2
+                            height: 28
+                            radius: 8
+                            color: widget.wallTab === "wpe" ? "#1793d1" : Qt.rgba(0.478, 0.635, 0.969, 0.15)
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "Wallpaper Engine"
+                                font.family: "JetBrainsMono Nerd Font"
+                                font.pixelSize: 11
+                                color: widget.wallTab === "wpe" ? "#0f111a" : "#c0caf5"
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: widget.wallTab = "wpe"
+                            }
+                        }
+                    }
+
+                    // ---- "Bilder" tab ----
                     Rectangle {
+                        visible: widget.wallTab === "file"
                         Layout.fillWidth: true
                         Layout.preferredHeight: 32
                         radius: 8
@@ -379,64 +463,189 @@ PanelWindow {
                     }
 
                     Text {
-                        visible: widget.wallpapers.length > 0
+                        visible: widget.wallTab === "file" && widget.wallpapers.length > 0
                         text: widget.isGerman ? "Zuletzt verwendet" : "Recently used"
                         font.family: "JetBrainsMono Nerd Font"
                         font.pixelSize: 11
                         color: "#565f89"
                     }
 
-                    GridLayout {
+                    ScrollView {
+                        visible: widget.wallTab === "file"
                         Layout.fillWidth: true
-                        columns: 3
-                        rowSpacing: 8
-                        columnSpacing: 8
+                        Layout.preferredHeight: 260
+                        clip: true
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-                        Repeater {
-                            model: widget.wallpapers
+                        GridLayout {
+                            width: parent.width
+                            columns: 3
+                            rowSpacing: 8
+                            columnSpacing: 8
 
-                            Rectangle {
-                                required property var modelData
-                                Layout.preferredWidth: 128
-                                Layout.preferredHeight: 72
-                                radius: 8
-                                color: "#0f111a"
-                                border.width: modelData.current ? 2 : 0
-                                border.color: "#1793d1"
-                                clip: true
-
-                                Image {
-                                    anchors.fill: parent
-                                    anchors.margins: modelData.current ? 2 : 0
-                                    source: "file://" + modelData.path
-                                    fillMode: Image.PreserveAspectCrop
-                                    asynchronous: true
-                                    sourceSize.width: 256
-                                }
+                            Repeater {
+                                model: widget.wallpapers
 
                                 Rectangle {
-                                    visible: modelData.current
-                                    anchors { bottom: parent.bottom; right: parent.right; margins: 4 }
-                                    width: 16; height: 16
+                                    required property var modelData
+                                    Layout.preferredWidth: 128
+                                    Layout.preferredHeight: 72
                                     radius: 8
-                                    color: "#1793d1"
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: ""
-                                        font.family: "JetBrainsMono Nerd Font"
-                                        font.pixelSize: 9
-                                        color: "#0f111a"
+                                    color: "#0f111a"
+                                    border.width: modelData.current ? 2 : 0
+                                    border.color: "#1793d1"
+                                    clip: true
+
+                                    Image {
+                                        anchors.fill: parent
+                                        anchors.margins: modelData.current ? 2 : 0
+                                        source: "file://" + modelData.path
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        sourceSize.width: 256
+                                    }
+
+                                    Rectangle {
+                                        visible: modelData.current
+                                        anchors { bottom: parent.bottom; right: parent.right; margins: 4 }
+                                        width: 16; height: 16
+                                        radius: 8
+                                        color: "#1793d1"
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: ""
+                                            font.family: "JetBrainsMono Nerd Font"
+                                            font.pixelSize: 9
+                                            color: "#0f111a"
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: {
+                                            if (!modelData.current) {
+                                                wallpaperApply.command = ["python3", widget.themeDir + "/wallpaper.py", "apply", modelData.path]
+                                                wallpaperApply.running = true
+                                            }
+                                            widget.wallpaperOpen = false
+                                        }
                                     }
                                 }
+                            }
+                        }
+                    }
 
-                                MouseArea {
-                                    anchors.fill: parent
-                                    onClicked: {
-                                        if (!modelData.current) {
-                                            wallpaperApply.command = ["python3", widget.themeDir + "/wallpaper.py", "apply", modelData.path]
-                                            wallpaperApply.running = true
+                    // ---- "Wallpaper Engine" tab ----
+                    RowLayout {
+                        visible: widget.wallTab === "wpe"
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Text {
+                            text: (widget.isGerman ? "Lautstärke" : "Volume") + ": " + volumeSlider.value.toFixed(0) + "%"
+                            font.family: "JetBrainsMono Nerd Font"
+                            font.pixelSize: 11
+                            color: "#565f89"
+                        }
+
+                        Slider {
+                            id: volumeSlider
+                            Layout.fillWidth: true
+                            from: 0; to: 100; stepSize: 5
+                            value: widget.wpeVolume
+                            onPressedChanged: {
+                                if (!pressed) {
+                                    widget.wpeVolume = Math.round(value)
+                                    wpeVolumeApply.command = ["python3", widget.themeDir + "/wallpaper.py", "wpe-volume", String(Math.round(value))]
+                                    wpeVolumeApply.running = true
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: widget.wallTab === "wpe" && widget.wpeItems.length === 0
+                        text: widget.isGerman
+                            ? "Keine Workshop-Hintergründe gefunden."
+                            : "No Workshop wallpapers found."
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 11
+                        color: "#565f89"
+                    }
+
+                    ScrollView {
+                        visible: widget.wallTab === "wpe"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 260
+                        clip: true
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                        GridLayout {
+                            width: parent.width
+                            columns: 3
+                            rowSpacing: 8
+                            columnSpacing: 8
+
+                            Repeater {
+                                model: widget.wpeItems
+
+                                Rectangle {
+                                    required property var modelData
+                                    Layout.preferredWidth: 128
+                                    Layout.preferredHeight: 90
+                                    radius: 8
+                                    color: "#0f111a"
+                                    border.width: modelData.current ? 2 : 0
+                                    border.color: "#1793d1"
+                                    clip: true
+
+                                    Image {
+                                        anchors { top: parent.top; left: parent.left; right: parent.right }
+                                        anchors.margins: modelData.current ? 2 : 0
+                                        height: 72
+                                        source: modelData.preview ? "file://" + modelData.preview : ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        sourceSize.width: 256
+                                        visible: modelData.preview !== null && modelData.preview !== ""
+                                    }
+
+                                    Text {
+                                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                                        height: 18
+                                        leftPadding: 4; rightPadding: 4
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: modelData.title
+                                        elide: Text.ElideRight
+                                        font.family: "JetBrainsMono Nerd Font"
+                                        font.pixelSize: 9
+                                        color: "#c0caf5"
+                                    }
+
+                                    Rectangle {
+                                        visible: modelData.current
+                                        anchors { top: parent.top; right: parent.right; margins: 4 }
+                                        width: 16; height: 16
+                                        radius: 8
+                                        color: "#1793d1"
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: ""
+                                            font.family: "JetBrainsMono Nerd Font"
+                                            font.pixelSize: 9
+                                            color: "#0f111a"
                                         }
-                                        widget.wallpaperOpen = false
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: {
+                                            if (!modelData.current) {
+                                                wpeApply.command = ["python3", widget.themeDir + "/wallpaper.py", "wpe-apply", modelData.id]
+                                                wpeApply.running = true
+                                            }
+                                            widget.wallpaperOpen = false
+                                        }
                                     }
                                 }
                             }
