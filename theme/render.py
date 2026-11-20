@@ -141,11 +141,11 @@ def reload_apps():
     subprocess.run(["hyprctl", "reload"], check=False, capture_output=True)
     subprocess.run(["makoctl", "reload"], check=False, capture_output=True)
     subprocess.run(["pkill", "--signal", "USR1", "-x", "kitty"], check=False, capture_output=True)
-    # Best-effort: tell the running shell (bar + theme widget, two separate IPC targets
-    # since they're two separate top-level QML components) to re-fetch the palette, for
-    # the bits of it (pill/popup/bar opacity) that only live in QML, not another app's
-    # config file. A no-op if quickshell isn't running.
-    for target in ("theme", "theme-widget"):
+    # Best-effort: tell the running shell (bar + each standalone widget, all separate IPC
+    # targets since they're all separate top-level QML components) to re-fetch the
+    # palette, for the bits of it (pill/popup/bar/widget opacity) that only live in QML,
+    # not another app's config file. A no-op if quickshell isn't running.
+    for target in ("theme", "theme-widget", "rgb-widget", "mouse-widget"):
         subprocess.run(["quickshell", "-c", "default", "ipc", "call", target, "changed"],
                         check=False, capture_output=True, timeout=3)
     # Best-effort: nudge already-running KDE/Qt apps (Dolphin, etc.) to re-read kdeglobals.

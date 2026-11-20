@@ -36,6 +36,11 @@ bar_color = "#12131b"
 pill_color = "#1a1b26"
 popup_color = "#1a1b26"
 
+# The floating desktop widgets' own idle chip background (RGB/mouse/theme widgets) -
+# kept separate from pill_color/pill_opacity so they can look different from the bar's
+# pills instead of always matching them.
+widget_color = "#29344c"
+
 # GTK file-selection highlight (Thunar's grid, etc.) - decoupled from `accent` so it can
 # be set independently, defaults to matching it.
 gtk_selection_color = "#1793d1"
@@ -47,3 +52,4 @@ pill_opacity = 0.85
 popup_opacity = 0.9
 terminal_opacity = 0.85
 gtk_selection_opacity = 0.5
+widget_opacity = 0.84

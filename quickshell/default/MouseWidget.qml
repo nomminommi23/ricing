@@ -51,9 +51,10 @@ PanelWindow {
     // independent top-level components (see margins comment above).
     property var palette: ({
         accent: "#1793d1", foreground: "#c0caf5", color1: "#f7768e", color2: "#a6e3a1",
-        color8: "#565f89", popup_color: "#1a1b26",
+        color8: "#565f89", popup_color: "#1a1b26", widget_color: "#29344c",
     })
     property real popupOpacity: 0.90
+    property real widgetOpacity: 0.14
 
     function argb(hex, alpha) {
         var a = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, "0")
@@ -85,6 +86,7 @@ PanelWindow {
             try {
                 var c = JSON.parse(paletteDumpCollector.text)
                 if ("popup_opacity" in c) widget.popupOpacity = c.popup_opacity
+                if ("widget_opacity" in c) widget.widgetOpacity = c.widget_opacity
                 var p = {}
                 for (var key in widget.palette) p[key] = (key in c) ? c[key] : widget.palette[key]
                 widget.palette = p
@@ -124,13 +126,24 @@ PanelWindow {
     Timer { interval: 300; running: true; repeat: false; onTriggered: { widget.refreshPalette(); statusProc.running = true } }
     Timer { interval: 60000; running: true; repeat: true; onTriggered: statusProc.running = true }
 
+    // Without this, a color/opacity change in ThemeWidget's editor only reaches this
+    // widget the next time it happens to run refreshPalette() itself (e.g. opening its
+    // own settings popup) - render.py's reload_apps() broadcasts "changed" here too now.
+    IpcHandler {
+        target: "mouse-widget"
+
+        function changed(): void {
+            widget.refreshPalette()
+        }
+    }
+
     Rectangle {
         anchors.fill: parent
         radius: 10
         // Same resting look as ThemeWidget's own icon row (subtle fill + border, not
         // just transparent-until-hover) - all these corner widgets should read as one
         // family at a glance, not as one themed button next to one plain-looking one.
-        color: (mouseArea.containsMouse || widget.settingsOpen) ? widget.palette.accent : Qt.rgba(0.161, 0.204, 0.298, 0.14)
+        color: (mouseArea.containsMouse || widget.settingsOpen) ? widget.palette.accent : widget.argb(widget.palette.widget_color, widget.widgetOpacity)
         border.width: 1
         border.color: Qt.rgba(0.478, 0.635, 0.969, 0.4)
 

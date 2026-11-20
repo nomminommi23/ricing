@@ -32,9 +32,10 @@ DEFAULT_PALETTE = {
     "color8": "#565f89", "color9": "#f7768e", "color10": "#a6e3a1", "color11": "#f9e2af",
     "color12": "#7aa2f7", "color13": "#cba6f7", "color14": "#89dceb", "color15": "#ffffff",
     "bar_color": "#12131b", "pill_color": "#1a1b26", "popup_color": "#1a1b26",
+    "widget_color": "#29344c",
     "gtk_selection_color": "#1793d1",
     "bar_opacity": 0.18, "pill_opacity": 0.85, "popup_opacity": 0.90, "terminal_opacity": 0.85,
-    "gtk_selection_opacity": 0.5,
+    "widget_opacity": 0.14, "gtk_selection_opacity": 0.5,
 }
 
 
@@ -81,7 +82,11 @@ def cmd_save(name):
 
 
 def cmd_load(name):
-    palette = DEFAULT_PALETTE if name == DEFAULT_NAME else load_preset(name)
+    # Merged over DEFAULT_PALETTE so a preset saved before some key existed (e.g. an
+    # older save missing a color/opacity added since) falls back to the default for it
+    # instead of silently leaving whatever was already set - same bug this fixed once
+    # already for gtk_selection_color, now handled for every key at once, going forward.
+    palette = DEFAULT_PALETTE if name == DEFAULT_NAME else {**DEFAULT_PALETTE, **load_preset(name)}
     current = render.load_colors()
     if palette.keys() - current.keys():
         sys.exit(f"presets.py: '{name}' has keys colors.toml doesn't know about "

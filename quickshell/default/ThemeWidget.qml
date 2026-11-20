@@ -45,6 +45,8 @@ PanelWindow {
     property var colorValues: ({})
     readonly property real popupOpacity: colorValues.popup_opacity !== undefined ? colorValues.popup_opacity : 0.90
     readonly property string popupColor: colorValues.popup_color !== undefined ? colorValues.popup_color : "#1a1b26"
+    readonly property real widgetOpacity: colorValues.widget_opacity !== undefined ? colorValues.widget_opacity : 0.14
+    readonly property string widgetColor: colorValues.widget_color !== undefined ? colorValues.widget_color : "#29344c"
 
     function argb(hex, alpha) {
         var a = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, "0")
@@ -89,6 +91,7 @@ PanelWindow {
         bar_color: isGerman ? "Bar-Hintergrund" : "Bar background",
         pill_color: isGerman ? "Pill-Hintergrund" : "Pill background",
         popup_color: isGerman ? "Popup-Hintergrund" : "Popup background",
+        widget_color: isGerman ? "Desktop-Widgets (RGB/Maus/Theme)" : "Desktop widgets (RGB/mouse/theme)",
         gtk_selection_color: isGerman ? "Dateiauswahl (Thunar)" : "File selection (Thunar)",
     })
 
@@ -98,6 +101,7 @@ PanelWindow {
         { key: "bar_opacity", colorKey: "bar_color", label: isGerman ? "Bar" : "Bar" },
         { key: "pill_opacity", colorKey: "pill_color", label: isGerman ? "Pills" : "Pills" },
         { key: "popup_opacity", colorKey: "popup_color", label: isGerman ? "Popups" : "Popups" },
+        { key: "widget_opacity", colorKey: "widget_color", label: isGerman ? "Widgets" : "Widgets" },
         { key: "terminal_opacity", colorKey: "background", label: isGerman ? "Terminal" : "Terminal" },
         { key: "gtk_selection_opacity", colorKey: "gtk_selection_color", label: isGerman ? "Auswahl" : "Selection" },
     ]
@@ -250,7 +254,7 @@ PanelWindow {
     Rectangle {
         anchors.fill: parent
         radius: 10
-        color: Qt.rgba(0.161, 0.204, 0.298, 0.14)
+        color: widget.argb(widget.widgetColor, widget.widgetOpacity)
         border.width: 1
         border.color: Qt.rgba(0.478, 0.635, 0.969, 0.4)
 
