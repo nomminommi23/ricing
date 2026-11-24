@@ -52,4 +52,4 @@ pill_opacity = 0.85
 popup_opacity = 0.9
 terminal_opacity = 0.85
 gtk_selection_opacity = 0.5
-widget_opacity = 0.84
+widget_opacity = 0.14

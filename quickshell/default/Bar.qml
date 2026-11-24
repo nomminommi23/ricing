@@ -120,6 +120,38 @@ Variants {
         return Math.round(bits) + " bit/s"
     }
 
+    // IPv6 groups, expanding a "::" run (if any) back to all 8 groups - the per-group
+    // strings themselves are kept exactly as the kernel printed them (already leading-
+    // zero-stripped), so slicing them back together stays in that same short notation.
+    function expandIp6(addr) {
+        if (!addr) return []
+        var halves = addr.split("::")
+        var head = halves[0] ? halves[0].split(":") : []
+        var tail = halves.length > 1 && halves[1] ? halves[1].split(":") : []
+        var mid = []
+        for (var i = 0; i < 8 - head.length - tail.length; i++) mid.push("0")
+        return head.concat(mid, tail)
+    }
+
+    function ip6Prefix(addr) {
+        var g = expandIp6(addr)
+        return g.length === 8 ? g.slice(0, 4).join(":") + "::/64" : addr
+    }
+
+    function ip6Iid(addr) {
+        var g = expandIp6(addr)
+        return g.length === 8 ? "::" + g.slice(4).join(":") : addr
+    }
+
+    function fmtDuration(seconds) {
+        if (seconds <= 0) return ""
+        var m = Math.round(seconds / 60)
+        if (m < 60) return m + (root.isGerman ? " Min" : " min")
+        var h = Math.floor(m / 60)
+        var rm = m % 60
+        return h + (root.isGerman ? " Std " : "h ") + rm + (root.isGerman ? " Min" : "min")
+    }
+
     function isoWeek(d) {
         let date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
         let day = (date.getUTCDay() + 6) % 7;
@@ -249,7 +281,7 @@ Variants {
         property bool netHovering: false
         property bool showCpuTemp: false
         property bool showGpuTemp: false
-        property bool showPublicIp: false
+        property string ipMode: "local" // "local" | "public" | "ipv6" | "ipv6-prefix" | "ipv6-iid" | "ipv6-stable" - cycled by clicking the network pill
         property var diskMounts: []
         property int diskIndex: 0
         readonly property var currentDisk: diskMounts.length > diskIndex
@@ -288,6 +320,11 @@ Variants {
         property real netPrevRx: 0
         property real netPrevTx: 0
         property string localIp: ""
+        property string localIp6: ""
+        property string localIp6Stable: ""
+        property bool ipv6Temporary: false
+        property int ipv6PreferredLft: 0
+        property bool ipv6PrivacyEnabled: false
         property string publicIp: ""
         property bool publicIpLoading: false
 
@@ -424,7 +461,7 @@ Variants {
 
         Process {
             id: netProc
-            command: ["bash", "-c", "conn_line=$(nmcli -t -f TYPE,STATE,CONNECTION,DEVICE device status 2>/dev/null | awk -F: '$2==\"connected\"{print $1\"|\"$4; exit}'); conn=${conn_line%%|*}; dev=${conn_line##*|}; if [ \"$conn\" = \"wifi\" ]; then name=$(nmcli -t -f active,ssid dev wifi 2>/dev/null | awk -F: '$1==\"yes\"{print $2; exit}'); else name=\"LAN\"; fi; ip=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i==\"src\") print $(i+1)}'); echo \"${conn}|${name}|${ip}|${dev}\""]
+            command: ["bash", "-c", "conn_line=$(nmcli -t -f TYPE,STATE,CONNECTION,DEVICE device status 2>/dev/null | awk -F: '$2==\"connected\"{print $1\"|\"$4; exit}'); conn=${conn_line%%|*}; dev=${conn_line##*|}; if [ \"$conn\" = \"wifi\" ]; then name=$(nmcli -t -f active,ssid dev wifi 2>/dev/null | awk -F: '$1==\"yes\"{print $2; exit}'); else name=\"LAN\"; fi; ip=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i==\"src\") print $(i+1)}'); ip6=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i==\"src\") print $(i+1)}'); ip6_temp=0; ip6_pref=\"\"; ip6_stable=\"\"; if [ -n \"$dev\" ] && [ -n \"$ip6\" ]; then line=$(ip -6 addr show dev \"$dev\" 2>/dev/null | grep -A1 -F \"$ip6/\"); if echo \"$line\" | grep -q temporary; then ip6_temp=1; fi; ip6_pref=$(echo \"$line\" | grep -oP 'preferred_lft \\K[0-9]+'); prefix=$(echo \"$ip6\" | cut -d: -f1-4); ip6_stable=$(ip -6 addr show dev \"$dev\" scope global 2>/dev/null | grep mngtmpaddr | grep -F \"$prefix:\" | awk '{print $2}' | cut -d/ -f1 | head -1); fi; privacy=0; if [ -n \"$dev\" ]; then val=$(sysctl -n net.ipv6.conf.\"$dev\".use_tempaddr 2>/dev/null); if [ -n \"$val\" ] && [ \"$val\" != \"0\" ]; then privacy=1; fi; fi; echo \"${conn}|${name}|${ip}|${dev}|${ip6}|${ip6_temp}|${ip6_pref}|${privacy}|${ip6_stable}\""]
             stdout: StdioCollector { id: netCollector }
             onExited: {
                 var parts = netCollector.text.trim().split("|")
@@ -434,6 +471,11 @@ Variants {
                 var dev = parts[3] || ""
                 if (dev !== bar.netDevice) bar.netPrevT = 0 // switched interface: drop the stale baseline
                 bar.netDevice = dev
+                bar.localIp6 = parts[4] || ""
+                bar.ipv6Temporary = parts[5] === "1"
+                bar.ipv6PreferredLft = parseInt(parts[6]) || 0
+                bar.ipv6PrivacyEnabled = parts[7] === "1"
+                bar.localIp6Stable = parts[8] || ""
             }
         }
 
@@ -1217,8 +1259,15 @@ Variants {
                     onEntered: bar.hovered = "net"
                     onExited: bar.hovered = ""
                     onClicked: {
-                        bar.showPublicIp = !bar.showPublicIp
-                        if (bar.showPublicIp) {
+                        // The ipv6-stable-* modes are only offered once there actually is a
+                        // separate stable address to show (i.e. privacy extensions are active)
+                        // - otherwise they'd just repeat what the "ipv6" modes already show.
+                        var order = bar.localIp6Stable !== ""
+                            ? ["local", "public", "ipv6", "ipv6-prefix", "ipv6-iid", "ipv6-stable", "ipv6-stable-prefix", "ipv6-stable-iid"]
+                            : ["local", "public", "ipv6", "ipv6-prefix", "ipv6-iid"]
+                        var idx = order.indexOf(bar.ipMode)
+                        bar.ipMode = idx === -1 ? order[0] : order[(idx + 1) % order.length]
+                        if (bar.ipMode === "public") {
                             bar.publicIpLoading = true
                             publicIpProc.running = true
                         }
@@ -1492,7 +1541,7 @@ Variants {
                 screen: bar.modelData
                 anchors { top: true; right: true }
                 margins { top: 34; right: bar.width - (rightRow.x + networkPill.x + networkPill.width) }
-                implicitWidth: 220
+                implicitWidth: Math.max(220, netTooltipCol.implicitWidth + 20)
                 implicitHeight: netTooltipCol.implicitHeight + 20
                 color: "transparent"
                 WlrLayershell.namespace: "net-tooltip"
@@ -1534,10 +1583,39 @@ Variants {
                             color: root.palette.color2
                         }
                         Text {
-                            text: (bar.showPublicIp ? (root.isGerman ? "Öffentliche IP: " : "Public IP: ") + (bar.publicIpLoading ? "…" : (bar.publicIp || "n/a")) : (root.isGerman ? "Lokale IP: " : "Local IP: ") + (bar.localIp || "n/a"))
+                            readonly property string ip6Badge: " (" + (bar.ipv6Temporary ? (root.isGerman ? "temporär" : "temporary") : (root.isGerman ? "stabil" : "stable")) + ")"
+                            text: bar.ipMode === "public"
+                                ? (root.isGerman ? "Öffentliche IP: " : "Public IP: ") + (bar.publicIpLoading ? "…" : (bar.publicIp || "n/a"))
+                                : bar.ipMode === "ipv6"
+                                    ? "IPv6: " + (bar.localIp6 || "n/a") + (bar.localIp6 ? ip6Badge : "")
+                                    : bar.ipMode === "ipv6-prefix"
+                                        ? (root.isGerman ? "IPv6-Präfix: " : "IPv6 prefix: ") + (bar.localIp6 ? root.ip6Prefix(bar.localIp6) : "n/a")
+                                        : bar.ipMode === "ipv6-iid"
+                                            ? (root.isGerman ? "IPv6-Interface-ID: " : "IPv6 interface ID: ") + (bar.localIp6 ? root.ip6Iid(bar.localIp6) : "n/a") + (bar.localIp6 ? ip6Badge : "")
+                                            : bar.ipMode === "ipv6-stable"
+                                                ? (root.isGerman ? "IPv6 (stabil): " : "IPv6 (stable): ") + (bar.localIp6Stable || "n/a")
+                                                : bar.ipMode === "ipv6-stable-prefix"
+                                                    ? (root.isGerman ? "IPv6-Präfix (stabil): " : "IPv6 prefix (stable): ") + (bar.localIp6Stable ? root.ip6Prefix(bar.localIp6Stable) : "n/a")
+                                                    : bar.ipMode === "ipv6-stable-iid"
+                                                        ? (root.isGerman ? "IPv6-Interface-ID (stabil): " : "IPv6 interface ID (stable): ") + (bar.localIp6Stable ? root.ip6Iid(bar.localIp6Stable) : "n/a")
+                                                        : (root.isGerman ? "Lokale IP: " : "Local IP: ") + (bar.localIp || "n/a")
                             font.family: "JetBrainsMono Nerd Font"
                             font.pixelSize: 12
                             color: root.palette.color12
+                        }
+                        Text {
+                            visible: (bar.ipMode === "ipv6" || bar.ipMode === "ipv6-iid") && bar.ipv6Temporary && bar.ipv6PreferredLft > 0
+                            text: (root.isGerman ? "Läuft ab in: " : "Expires in: ") + root.fmtDuration(bar.ipv6PreferredLft)
+                            font.family: "JetBrainsMono Nerd Font"
+                            font.pixelSize: 12
+                            color: root.palette.color8
+                        }
+                        Text {
+                            visible: bar.connType !== "" && bar.localIp6 !== "" && !bar.ipv6PrivacyEnabled
+                            text: (root.isGerman ? "⚠ Privacy Extensions deaktiviert" : "⚠ Privacy extensions disabled")
+                            font.family: "JetBrainsMono Nerd Font"
+                            font.pixelSize: 12
+                            color: root.palette.color3
                         }
                         Text {
                             visible: bar.netDevice !== ""
