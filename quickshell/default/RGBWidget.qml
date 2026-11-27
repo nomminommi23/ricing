@@ -14,11 +14,12 @@ PanelWindow {
     id: widget
     screen: Quickshell.screens.find(function (s) { return s.name === "DP-1" }) || Quickshell.screens[0]
     anchors { top: true; left: true }
-    // Same row as MouseWidget (own top:50), to its right - estimated past its icon +
-    // up-to-3-digit percentage text (~80px) + a gap, not computed off it directly: two
-    // independent top-level components, no built-in cross-file layout binding. Narrower
-    // than MouseWidget's own content would leave a gap here instead of misaligning it.
-    margins { top: 50; left: 76 }
+    // Same row as MouseWidget (own top:50), to its right. Its width changes with the
+    // battery percentage's digit count (2 vs 3 digits), so instead of a static guess -
+    // which was either too tight (overlapping at 100%) or too wide (gap too big at the
+    // normal 2-digit case) - mouseWidgetRight below is read live from `hyprctl layers`
+    // and this always sits a fixed, normal-looking gap past wherever that actually ends.
+    margins { top: 50; left: widget.mouseWidgetRight + 10 }
     implicitWidth: visible ? 30 : 0
     implicitHeight: 34
     visible: available
@@ -59,6 +60,13 @@ PanelWindow {
     property var palette: ({ accent: "#1793d1", foreground: "#c0caf5", color8: "#565f89", popup_color: "#1a1b26", widget_color: "#29344c" })
     property real popupOpacity: 0.90
     property real widgetOpacity: 0.14
+    // MouseWidget's right edge in screen pixels (its left margin + rendered width), used
+    // to position this widget right after it regardless of how wide its battery text
+    // currently is - see the margins comment below. 79 is a safe pre-first-poll fallback:
+    // its widest case (3-digit battery), so there's never a brief overlap right after a
+    // restart while MouseWidget's own status query (which this one races) is still
+    // pending - worst case this just starts a little wide for a moment, not overlapping.
+    property int mouseWidgetRight: 79
 
     function argb(hex, alpha) {
         var a = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, "0")
@@ -116,6 +124,24 @@ PanelWindow {
     // sync if something else (e.g. OpenRGB's own GUI) changes it in the meantime.
     Timer { interval: 300; running: true; repeat: false; onTriggered: { widget.refreshPalette(); statusProc.running = true } }
     Timer { interval: 60000; running: true; repeat: true; onTriggered: statusProc.running = true }
+
+    Process {
+        id: mouseWidgetGeom
+        command: ["bash", "-c", "hyprctl layers -j 2>/dev/null | python3 -c \"import json,sys; d=json.load(sys.stdin); [print(l['x']+l['w']) for m in d.values() for lv in m.get('levels',{}).values() for l in lv if l.get('namespace')=='mouse-widget']\" 2>/dev/null | head -1"]
+        stdout: StdioCollector { id: mouseWidgetGeomCollector }
+        onExited: {
+            var v = parseInt(mouseWidgetGeomCollector.text.trim())
+            if (!isNaN(v)) widget.mouseWidgetRight = v
+        }
+    }
+
+    // Two early one-shots (the second is a catch-up in case MouseWidget's own status
+    // query - which this races on every restart - hasn't resolved by the first one),
+    // then the same 60s cadence as the battery poll, since that's the only thing that
+    // ever changes MouseWidget's width (its digit count) in the first place.
+    Timer { interval: 500; running: true; repeat: false; onTriggered: mouseWidgetGeom.running = true }
+    Timer { interval: 2000; running: true; repeat: false; onTriggered: mouseWidgetGeom.running = true }
+    Timer { interval: 60000; running: true; repeat: true; onTriggered: mouseWidgetGeom.running = true }
 
     // Without this, a color/opacity change in ThemeWidget's editor only reaches this
     // widget the next time it happens to run refreshPalette() itself (e.g. opening its
