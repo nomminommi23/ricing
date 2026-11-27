@@ -33,6 +33,11 @@ ignore-timeout=1
 [app-name=Spotify]
 invisible=1
 
+# Claude Code's notifications (sent as kitty OSC 99 desktop notifications)
+# should still pop up, but not linger in the notification center history.
+[app-name=kitty summary="Claude Code"]
+history=0
+
 [mode=do-not-disturb]
 invisible=1
 
