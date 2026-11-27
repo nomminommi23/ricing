@@ -20,6 +20,8 @@
 !/.gitignore
 !/README.md
 !/install.sh
+!/UNLICENSE
+!/docs
 
 # Manual pre-git backups — superseded by git history
 *.bak-*
