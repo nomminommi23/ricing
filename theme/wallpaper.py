@@ -11,7 +11,13 @@
                                  each {id, title, type, preview, current}
   wallpaper.py wpe-apply <id>   switch to Wallpaper Engine, playing Workshop item <id>
   wallpaper.py wpe-volume <0-100>  set Wallpaper Engine's audio volume, restarting it if active
-  wallpaper.py mode             JSON {mode: "file"|"wpe", wpe_id, wpe_volume} - current backend
+  wallpaper.py wpe-fallback <0|1>  1 (default): on every switch, leave the previous
+                                 linux-wallpaperengine process running instead of killing it,
+                                 so its stacked background layer stays visible as a fallback
+                                 while the new backend loads, instead of showing gray/black.
+                                 0: hard-kill (-9) the old process immediately on switch instead.
+  wallpaper.py mode             JSON {mode: "file"|"wpe", wpe_id, wpe_volume, wpe_fallback} -
+                                 current backend
   wallpaper.py start            (re)start whichever daemon the current mode needs,
                                  without touching it - called on Hyprland startup
 
@@ -34,6 +40,16 @@ linux-wallpaperengine) was running and starting the other. The sddm greeter and 
 can't run that renderer themselves, so while in wpe mode ACTIVE is kept pointed at the
 Workshop item's own preview image instead of a real wallpaper file - it's just a stand-in
 for those two static consumers, never archived into the file gallery (see cmd_apply).
+
+By default (wpe_fallback=1, see wpe-fallback above), switching away from a Workshop item
+does NOT kill its linux-wallpaperengine process - it keeps rendering, just stacked below
+whatever backend starts next (same wlr-layer-shell "background" layer, later-mapped surface
+on top, see restart_wallpaper_daemon). This is intentional: the new backend (especially a
+"web"/CEF Workshop item, or swaybg's own startup) takes a moment to actually paint its first
+frame, and leaving the old one alive means that gap shows the previous wallpaper instead of
+gray/black. The tradeoff is that switching between Workshop items repeatedly piles up more
+of these lingering processes over time (each still using CPU/GPU) - wpe-fallback 0 trades
+that away for an immediate, clean kill on every switch instead.
 """
 import hashlib
 import json
@@ -145,10 +161,18 @@ def archive_current(entries):
 
 def restart_wallpaper_daemon():
     state = load_state()
+    keep_old_wpe = state.get("wpe_fallback", True)
+
+    def kill_wpe():
+        # See the module docstring: by default we deliberately don't kill the old
+        # linux-wallpaperengine process at all, so it lingers as a fallback background.
+        if not keep_old_wpe:
+            subprocess.run(["pkill", "-9", "-f", "linux-wallpaperengine"], check=False, capture_output=True)
+
     if state.get("mode") == "wpe" and state.get("wpe_id"):
         subprocess.run(["pkill", "-x", "awww-daemon"], check=False, capture_output=True)
         subprocess.run(["pkill", "-x", "swaybg"], check=False, capture_output=True)
-        subprocess.run(["pkill", "-f", "linux-wallpaperengine"], check=False, capture_output=True)
+        kill_wpe()
         screens = monitor_names()
         # Default layer is "bottom" - same wlr-layer-shell tier as the desktop widgets
         # (RGB/mouse/theme), which get mapped first at session start. A layer surface
@@ -184,7 +208,7 @@ def restart_wallpaper_daemon():
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                           start_new_session=True, env=env)
     elif is_gif(ACTIVE):
-        subprocess.run(["pkill", "-f", "linux-wallpaperengine"], check=False, capture_output=True)
+        kill_wpe()
         subprocess.run(["pkill", "-x", "swaybg"], check=False, capture_output=True)
         if subprocess.run(["awww", "query"], capture_output=True, timeout=2).returncode != 0:
             subprocess.Popen(["awww-daemon"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -200,7 +224,7 @@ def restart_wallpaper_daemon():
         subprocess.run(["awww", "img", ACTIVE, "--resize", "crop", "--transition-step", "255"],
                         check=False, capture_output=True, timeout=10)
     else:
-        subprocess.run(["pkill", "-f", "linux-wallpaperengine"], check=False, capture_output=True)
+        kill_wpe()
         subprocess.run(["pkill", "-x", "awww-daemon"], check=False, capture_output=True)
         subprocess.run(["pkill", "-x", "swaybg"], check=False, capture_output=True)
         subprocess.Popen(["swaybg", "-i", ACTIVE, "-m", "fill"],
@@ -226,13 +250,18 @@ def cmd_apply(path):
     if not os.path.isfile(path):
         sys.exit(f"wallpaper.py: no such file: {path}")
     entries = load_manifest()
+    state = load_state()
     # ACTIVE is a Workshop preview stand-in while in wpe mode, not a real picked
     # wallpaper - archiving it would pollute the file gallery with WPE thumbnails.
-    if load_state().get("mode") != "wpe":
+    if state.get("mode") != "wpe":
         archive_current(entries)
     shutil.copy2(path, ACTIVE)
     save_manifest(entries)
-    save_state({"mode": "file"})
+    # Mutate the loaded state rather than replacing it outright - a fresh dict here would
+    # silently drop wpe_volume/wpe_fallback, reverting them to their defaults on every switch.
+    state["mode"] = "file"
+    state.pop("wpe_id", None)
+    save_state(state)
     restart_wallpaper_daemon()
 
 
@@ -274,7 +303,9 @@ def cmd_wpe_apply(wpe_id):
     if item is None:
         sys.exit(f"wallpaper.py: no Workshop item with id {wpe_id}")
     state = load_state()
-    save_state({"mode": "wpe", "wpe_id": wpe_id, "wpe_volume": state.get("wpe_volume", 100)})
+    state["mode"] = "wpe"
+    state["wpe_id"] = wpe_id
+    save_state(state)
     if item["preview"]:
         shutil.copy2(item["preview"], ACTIVE)  # sddm/hyprlock stand-in, see module docstring
     restart_wallpaper_daemon()
@@ -292,9 +323,16 @@ def cmd_wpe_volume(value_str):
         restart_wallpaper_daemon()
 
 
+def cmd_wpe_fallback(value_str):
+    state = load_state()
+    state["wpe_fallback"] = value_str == "1"
+    save_state(state)
+
+
 def cmd_mode():
     state = load_state()
     state.setdefault("wpe_volume", 100)
+    state.setdefault("wpe_fallback", True)
     print(json.dumps(state))
 
 
@@ -322,6 +360,8 @@ def main():
         cmd_wpe_apply(args[1])
     elif args[:1] == ["wpe-volume"] and len(args) == 2:
         cmd_wpe_volume(args[1])
+    elif args[:1] == ["wpe-fallback"] and len(args) == 2:
+        cmd_wpe_fallback(args[1])
     elif args[:1] == ["mode"]:
         cmd_mode()
     elif args[:1] == ["start"]:

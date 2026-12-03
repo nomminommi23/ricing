@@ -35,6 +35,7 @@ PanelWindow {
     property var wpeItems: []
     property string wallTab: "file"
     property int wpeVolume: 100
+    property bool wpeFallback: true
 
     // ---- presets: named snapshots of the whole palette (theme/presets.py) ----
     property var presetsDefault: ({ name: "Default", current: true })
@@ -227,12 +228,21 @@ PanelWindow {
         command: ["python3", widget.themeDir + "/wallpaper.py", "mode"]
         stdout: StdioCollector { id: wpeModeCollector }
         onExited: {
-            try { widget.wpeVolume = JSON.parse(wpeModeCollector.text).wpe_volume } catch (e) {}
+            try {
+                var m = JSON.parse(wpeModeCollector.text)
+                widget.wpeVolume = m.wpe_volume
+                widget.wpeFallback = m.wpe_fallback
+            } catch (e) {}
         }
     }
 
     Process {
         id: wpeVolumeApply
+        stdout: StdioCollector {}
+    }
+
+    Process {
+        id: wpeFallbackApply
         stdout: StdioCollector {}
     }
 
@@ -562,6 +572,48 @@ PanelWindow {
                                     widget.wpeVolume = Math.round(value)
                                     wpeVolumeApply.command = ["python3", widget.themeDir + "/wallpaper.py", "wpe-volume", String(Math.round(value))]
                                     wpeVolumeApply.running = true
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        visible: widget.wallTab === "wpe"
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: widget.isGerman
+                                ? "Altes WP als Fallback behalten (statt grau)"
+                                : "Keep old WP as fallback (instead of gray)"
+                            font.family: "JetBrainsMono Nerd Font"
+                            font.pixelSize: 11
+                            color: "#565f89"
+                        }
+
+                        Rectangle {
+                            id: fallbackToggle
+                            width: 40; height: 20
+                            radius: 10
+                            color: widget.wpeFallback ? "#1793d1" : Qt.rgba(0.478, 0.635, 0.969, 0.15)
+
+                            Rectangle {
+                                width: 16; height: 16
+                                radius: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: widget.wpeFallback ? parent.width - width - 2 : 2
+                                color: "#0f111a"
+                                Behavior on x { NumberAnimation { duration: 120 } }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    widget.wpeFallback = !widget.wpeFallback
+                                    wpeFallbackApply.command = ["python3", widget.themeDir + "/wallpaper.py",
+                                        "wpe-fallback", widget.wpeFallback ? "1" : "0"]
+                                    wpeFallbackApply.running = true
                                 }
                             }
                         }
