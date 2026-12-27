@@ -104,6 +104,11 @@ PanelWindow {
     property var servicesList: []
     property string logsText: ""
 
+    property int pendingUpdates: 0
+    property int pendingSecurityUpdates: 0
+    property bool updateRunning: false
+    property string updateOutput: ""
+
     property var netHistory: []
     property real netPrevRx: -1
     property real netPrevTx: -1
@@ -122,6 +127,41 @@ PanelWindow {
         servicesProc.running = true
         logsProc.running = true
         netNowProc.running = true
+        updatesCheckProc.running = true
+    }
+
+    Process {
+        id: updatesCheckProc
+        command: ["bash", dash.scriptsDir + "/server_updates_check.sh", dash.currentHost]
+        stdout: StdioCollector { id: updatesCheckCollector }
+        onExited: {
+            var p = updatesCheckCollector.text.trim().split("|")
+            dash.pendingUpdates = parseInt(p[0]) || 0
+            dash.pendingSecurityUpdates = parseInt(p[1]) || 0
+        }
+    }
+
+    // Streams apt's output line-by-line as it runs (SplitParser, not StdioCollector -
+    // this can take minutes and the dashboard shows it live rather than only at exit).
+    Process {
+        id: updateProc
+        command: ["bash", dash.scriptsDir + "/server_update.sh", dash.currentHost]
+        stdout: SplitParser {
+            onRead: data => {
+                dash.updateOutput += data + "\n"
+                if (data.indexOf("DASHBOARD_UPDATE_DONE_EXIT=") !== -1) {
+                    dash.updateRunning = false
+                    updatesCheckProc.running = true
+                }
+            }
+        }
+        onExited: dash.updateRunning = false
+    }
+
+    function startUpdate() {
+        dash.updateOutput = ""
+        dash.updateRunning = true
+        updateProc.running = true
     }
 
     Process {
@@ -576,6 +616,105 @@ PanelWindow {
                                 font.pixelSize: 9
                                 color: dash.palette.color8
                             }
+                        }
+                    }
+
+                    Text {
+                        text: dash.isGerman ? "AKTIONEN" : "ACTIONS"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: dash.palette.color8
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: actionsCol.implicitHeight + 16
+                        radius: 10
+                        color: dash.argb(dash.palette.bar_color, 0.85)
+                        border.width: 1
+                        border.color: dash.palette.color8
+
+                        ColumnLayout {
+                            id: actionsCol
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: dash.pendingUpdates > 0
+                                        ? (dash.pendingUpdates + (dash.isGerman ? " Updates verfügbar" : " updates available")
+                                            + (dash.pendingSecurityUpdates > 0
+                                                ? (" (" + dash.pendingSecurityUpdates + (dash.isGerman ? " sicherheitsrelevant)" : " security)"))
+                                                : ""))
+                                        : (dash.isGerman ? "System aktuell" : "System up to date")
+                                    font.family: "JetBrainsMono Nerd Font"
+                                    font.pixelSize: 11
+                                    color: dash.pendingSecurityUpdates > 0 ? dash.palette.color1 : dash.palette.color8
+                                }
+
+                                Rectangle {
+                                    width: updateBtnText.implicitWidth + 16
+                                    height: 24
+                                    radius: 6
+                                    color: updateBtnArea.containsMouse ? dash.palette.accent : dash.argb(dash.palette.pill_color, dash.popupOpacity)
+                                    Text {
+                                        id: updateBtnText
+                                        anchors.centerIn: parent
+                                        text: dash.updateRunning ? (dash.isGerman ? "läuft…" : "running…") : "Update"
+                                        font.family: "JetBrainsMono Nerd Font"
+                                        font.pixelSize: 10
+                                        color: updateBtnArea.containsMouse ? "#0f111a" : dash.palette.foreground
+                                    }
+                                    MouseArea {
+                                        id: updateBtnArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        enabled: !dash.updateRunning
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: dash.startUpdate()
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 120
+                                visible: dash.updateRunning || dash.updateOutput !== ""
+                                radius: 8
+                                color: dash.argb(dash.palette.bar_color, 0.6)
+                                border.width: 1
+                                border.color: dash.palette.color8
+                                clip: true
+
+                                Flickable {
+                                    id: updateFlick
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    contentWidth: width
+                                    contentHeight: updateOutText.implicitHeight
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    onContentHeightChanged: updateFlick.contentY = Math.max(0, updateFlick.contentHeight - updateFlick.height)
+
+                                    Text {
+                                        id: updateOutText
+                                        width: updateFlick.width
+                                        text: dash.updateOutput
+                                        font.family: "JetBrainsMono Nerd Font"
+                                        font.pixelSize: 9
+                                        color: dash.palette.color8
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+
                         }
                     }
 
