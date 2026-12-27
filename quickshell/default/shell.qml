@@ -7,4 +7,5 @@ ShellRoot {
     ThemeWidget {}
     MouseWidget {}
     RGBWidget {}
+    HeadsetWidget {}
 }

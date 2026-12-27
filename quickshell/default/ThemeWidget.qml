@@ -16,7 +16,16 @@ PanelWindow {
     // whatever's first so the widget still shows up on a single-monitor setup.
     screen: Quickshell.screens.find(function (s) { return s.name === "DP-1" }) || Quickshell.screens[0]
     anchors { top: true; left: true }
-    margins { top: 10; left: 10 }
+    // Overridden entirely once a custom position has been dragged-and-saved (see
+    // customLeft/customTop below) - then this fixed corner position is never consulted.
+    margins {
+        top: widget.effectiveTop
+        left: widget.effectiveLeft
+    }
+    // Exposed so the three popups below can follow this widget to wherever it
+    // actually is (auto layout or dragged) instead of a fixed spot on the screen.
+    readonly property int effectiveTop: widget.customTop >= 0 ? widget.customTop : 10
+    readonly property int effectiveLeft: widget.customLeft >= 0 ? widget.customLeft : 10
     implicitWidth: row.implicitWidth + 16
     implicitHeight: 34
     color: "transparent"
@@ -31,6 +40,62 @@ PanelWindow {
     property bool wallpaperOpen: false
     property bool colorsOpen: false
     property bool presetsOpen: false
+
+    // Drag-to-reposition: -1 means "no override yet, use the fixed corner position
+    // above". editMode is driven by the taskbar's single global edit-mode button (see
+    // Bar.qml + setEditMode below), not a per-widget toggle. Same pattern as
+    // MouseWidget/RGBWidget/HeadsetWidget - see their identical comments.
+    property bool editMode: false
+    property int customLeft: -1
+    property int customTop: -1
+    // See MouseWidget.qml's identical property for why this is 10.
+    readonly property int edgeMargin: 10
+    // See MouseWidget.qml's identical property for why this exists.
+    readonly property int barHeight: 34
+
+    function clampX(x) { return Math.max(widget.edgeMargin, Math.min(widget.screen.width - widget.implicitWidth - widget.edgeMargin, x)) }
+    function clampY(y) { return Math.max(widget.edgeMargin, Math.min(widget.screen.height - widget.barHeight - widget.implicitHeight - widget.edgeMargin, y)) }
+
+    function savePosition() {
+        posSave.command = ["python3", Quickshell.shellDir + "/scripts/widget_pos.py", "set", "theme-widget",
+                            Math.round(widget.customLeft).toString(), Math.round(widget.customTop).toString()]
+        posSave.running = true
+    }
+
+    function resetPosition() {
+        widget.customLeft = -1
+        widget.customTop = -1
+        posClear.running = true
+    }
+
+    function loadPosition() { posLoad.running = true }
+
+    Process {
+        id: posLoad
+        command: ["python3", Quickshell.shellDir + "/scripts/widget_pos.py", "get"]
+        stdout: StdioCollector { id: posLoadCollector }
+        onExited: {
+            widget.customLeft = -1
+            widget.customTop = -1
+            try {
+                var p = JSON.parse(posLoadCollector.text)["theme-widget"]
+                if (p) { widget.customLeft = widget.clampX(p.left); widget.customTop = widget.clampY(p.top) }
+            } catch (e) {}
+        }
+    }
+    Timer { interval: 100; running: true; repeat: false; onTriggered: widget.loadPosition() }
+
+    Connections {
+        target: widget.screen
+        function onWidthChanged() { if (widget.customLeft >= 0) widget.customLeft = widget.clampX(widget.customLeft) }
+        function onHeightChanged() { if (widget.customTop >= 0) widget.customTop = widget.clampY(widget.customTop) }
+    }
+
+    Process { id: posSave }
+    Process {
+        id: posClear
+        command: ["python3", Quickshell.shellDir + "/scripts/widget_pos.py", "clear", "theme-widget"]
+    }
     property var wallpapers: []
     property var wpeItems: []
     property string wallTab: "file"
@@ -253,6 +318,14 @@ PanelWindow {
             widget.refreshColors()
             widget.refreshPresets()
         }
+
+        function setEditMode(on: string): void {
+            widget.editMode = (on === "1")
+        }
+
+        function reloadPosition(): void {
+            widget.loadPosition()
+        }
     }
 
     Component.onCompleted: {
@@ -265,8 +338,34 @@ PanelWindow {
         anchors.fill: parent
         radius: 10
         color: widget.argb(widget.widgetColor, widget.widgetOpacity)
-        border.width: 1
-        border.color: Qt.rgba(0.478, 0.635, 0.969, 0.4)
+        border.width: widget.editMode ? 2 : 1
+        border.color: widget.editMode ? "#1793d1" : Qt.rgba(0.478, 0.635, 0.969, 0.4)
+
+        // Drag backdrop, declared before Row so its three icon buttons (each their own
+        // MouseArea) keep first claim on their own area and this only catches the
+        // padding/gaps around them - same stacking trick as the presets popup's row vs.
+        // its trash-icon MouseArea. Only does anything while editMode is on.
+        MouseArea {
+            id: dragArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: widget.editMode ? Qt.SizeAllCursor : Qt.ArrowCursor
+            enabled: widget.editMode
+            property real pressX: 0
+            property real pressY: 0
+            onPressed: (mouse) => {
+                if (widget.customLeft < 0) widget.customLeft = 10
+                if (widget.customTop < 0) widget.customTop = 10
+                pressX = mouse.x
+                pressY = mouse.y
+            }
+            onPositionChanged: (mouse) => {
+                if (!pressed) return
+                widget.customLeft = widget.clampX(widget.customLeft + (mouse.x - pressX))
+                widget.customTop = widget.clampY(widget.customTop + (mouse.y - pressY))
+            }
+            onReleased: widget.savePosition()
+        }
 
         Row {
             id: row
@@ -369,7 +468,12 @@ PanelWindow {
             id: wallWindow
             screen: widget.screen
             anchors { top: true; left: true }
-            margins { top: 48; left: 10 }
+            // Follows the pill wherever it currently is (auto layout or dragged),
+            // clamped on-screen the same way the pill itself is.
+            margins {
+                left: Math.max(widget.edgeMargin, Math.min(widget.screen.width - wallWindow.implicitWidth - widget.edgeMargin, widget.effectiveLeft))
+                top: Math.max(widget.edgeMargin, Math.min(widget.screen.height - widget.barHeight - wallWindow.implicitHeight - widget.edgeMargin, widget.effectiveTop + widget.implicitHeight + 6))
+            }
             implicitWidth: 420
             implicitHeight: wallCol.implicitHeight + 24
             color: "transparent"
@@ -720,7 +824,12 @@ PanelWindow {
             id: colorsWindow
             screen: widget.screen
             anchors { top: true; left: true }
-            margins { top: 48; left: 10 }
+            // Follows the pill wherever it currently is (auto layout or dragged),
+            // clamped on-screen the same way the pill itself is.
+            margins {
+                left: Math.max(widget.edgeMargin, Math.min(widget.screen.width - colorsWindow.implicitWidth - widget.edgeMargin, widget.effectiveLeft))
+                top: Math.max(widget.edgeMargin, Math.min(widget.screen.height - widget.barHeight - colorsWindow.implicitHeight - widget.edgeMargin, widget.effectiveTop + widget.implicitHeight + 6))
+            }
             implicitWidth: 460
             implicitHeight: colorsCol.implicitHeight + 24
             color: "transparent"
@@ -1056,7 +1165,12 @@ PanelWindow {
             id: presetsWindow
             screen: widget.screen
             anchors { top: true; left: true }
-            margins { top: 48; left: 10 }
+            // Follows the pill wherever it currently is (auto layout or dragged),
+            // clamped on-screen the same way the pill itself is.
+            margins {
+                left: Math.max(widget.edgeMargin, Math.min(widget.screen.width - presetsWindow.implicitWidth - widget.edgeMargin, widget.effectiveLeft))
+                top: Math.max(widget.edgeMargin, Math.min(widget.screen.height - widget.barHeight - presetsWindow.implicitHeight - widget.edgeMargin, widget.effectiveTop + widget.implicitHeight + 6))
+            }
             implicitWidth: 320
             implicitHeight: presetsCol.implicitHeight + 24
             color: "transparent"

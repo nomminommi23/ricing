@@ -274,6 +274,68 @@ Variants {
         property string hovered: ""
         property bool menuOpen: false
         property bool calendarOpen: false
+        // Single global toggle for every draggable corner widget (Mouse/RGB/Headset) -
+        // broadcast over IPC to each one's own setEditMode handler instead of each
+        // having its own button, since dragging only ever touches whichever pill you
+        // actually click, having them all "armed" at once is harmless.
+        property bool widgetEditMode: false
+
+        function toggleWidgetEditMode() {
+            bar.widgetEditMode = !bar.widgetEditMode
+            widgetEditBroadcast.command = ["bash", "-c",
+                "v=" + (bar.widgetEditMode ? "1" : "0") +
+                "; for t in mouse-widget rgb-widget headset-widget theme-widget; do quickshell -c default ipc call \"$t\" setEditMode \"$v\"; done"]
+            widgetEditBroadcast.running = true
+        }
+
+        Process { id: widgetEditBroadcast }
+
+        // ---- widget position profiles: named snapshots of widget-positions.json
+        // (scripts/widget_pos_presets.py) - mirrors ThemeWidget's color presets exactly,
+        // just for layout instead of color. ----
+        property bool widgetProfilesOpen: false
+        property var widgetProfilesDefault: ({ name: "Default", current: true })
+        property var widgetProfilesList: []
+        property string widgetProfileNameInput: ""
+
+        function refreshWidgetProfiles() {
+            widgetProfilesDefaultProc.running = true
+            widgetProfilesListProc.running = true
+        }
+
+        Process {
+            id: widgetProfilesDefaultProc
+            command: ["python3", root.scriptsDir + "/widget_pos_presets.py", "default"]
+            stdout: StdioCollector { id: widgetProfilesDefaultCollector }
+            onExited: {
+                try { bar.widgetProfilesDefault = JSON.parse(widgetProfilesDefaultCollector.text) } catch (e) {}
+            }
+        }
+
+        Process {
+            id: widgetProfilesListProc
+            command: ["python3", root.scriptsDir + "/widget_pos_presets.py", "list"]
+            stdout: StdioCollector { id: widgetProfilesListCollector }
+            onExited: {
+                try { bar.widgetProfilesList = JSON.parse(widgetProfilesListCollector.text) } catch (e) {}
+            }
+        }
+
+        Process {
+            id: widgetProfilesSave
+            stdout: StdioCollector {}
+            onExited: bar.refreshWidgetProfiles()
+        }
+        Process {
+            id: widgetProfilesLoad
+            stdout: StdioCollector {}
+            onExited: bar.refreshWidgetProfiles()
+        }
+        Process {
+            id: widgetProfilesDelete
+            stdout: StdioCollector {}
+            onExited: bar.refreshWidgetProfiles()
+        }
         property bool notifOpen: false
         property var notifList: []
         property bool taskbarMode: false
@@ -1283,6 +1345,66 @@ Variants {
             }
 
             Rectangle {
+                id: widgetEditBtn
+                visible: bar.taskbarMode
+                Layout.preferredWidth: visible ? 32 : 0
+                Layout.preferredHeight: 26
+                radius: 10
+                color: (widgetEditArea.containsMouse || bar.widgetEditMode) ? root.palette.accent : root.argb(root.palette.pill_color, root.pillOpacity)
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "\uf0b2"
+                    font.family: "JetBrainsMono Nerd Font"
+                    font.pixelSize: 14
+                    color: (widgetEditArea.containsMouse || bar.widgetEditMode) ? "#0f111a" : root.palette.color12
+                }
+
+                MouseArea {
+                    id: widgetEditArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: bar.hovered = "widget-edit"
+                    onExited: bar.hovered = ""
+                    onClicked: bar.toggleWidgetEditMode()
+                }
+            }
+
+            Rectangle {
+                id: widgetProfilesBtn
+                visible: bar.taskbarMode
+                Layout.preferredWidth: visible ? 32 : 0
+                Layout.preferredHeight: 26
+                radius: 10
+                color: (widgetProfilesArea.containsMouse || bar.widgetProfilesOpen) ? root.palette.accent : root.argb(root.palette.pill_color, root.pillOpacity)
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "\uf02e"
+                    font.family: "JetBrainsMono Nerd Font"
+                    font.pixelSize: 14
+                    color: (widgetProfilesArea.containsMouse || bar.widgetProfilesOpen) ? "#0f111a" : root.palette.color12
+                }
+
+                MouseArea {
+                    id: widgetProfilesArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: bar.hovered = "widget-profiles"
+                    onExited: bar.hovered = ""
+                    onClicked: {
+                        bar.widgetProfilesOpen = !bar.widgetProfilesOpen
+                        if (bar.widgetProfilesOpen) {
+                            bar.widgetProfileNameInput = ""
+                            bar.refreshWidgetProfiles()
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
                 id: helpBtn
                 visible: bar.taskbarMode
                 Layout.preferredWidth: visible ? 32 : 0
@@ -1817,6 +1939,250 @@ Variants {
                                                     font.pixelSize: 14
                                                     color: root.palette.foreground
                                                     wrapMode: Text.WordWrap
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        LazyLoader {
+            active: bar.widgetProfilesOpen
+
+            PanelWindow {
+                id: widgetProfilesWindow
+                screen: bar.modelData
+                // No anchors: centers on the output, same as help-panel - this isn't tied
+                // to any one button's x position, so there's nothing to anchor it next to.
+                implicitWidth: 320
+                implicitHeight: widgetProfilesCol.implicitHeight + 24
+                color: "transparent"
+                WlrLayershell.namespace: "widget-profiles-panel"
+                WlrLayershell.layer: WlrLayer.Top
+
+                HyprlandFocusGrab {
+                    windows: [ widgetProfilesWindow ]
+                    active: true
+                    onCleared: bar.widgetProfilesOpen = false
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 12
+                    color: root.argb(root.palette.popup_color, root.popupOpacity)
+                    border.width: 1
+                    border.color: Qt.rgba(0.478, 0.635, 0.969, 0.35)
+
+                    ColumnLayout {
+                        id: widgetProfilesCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 8
+
+                        Text {
+                            text: root.isGerman ? "Widget-Layout-Profile" : "Widget layout profiles"
+                            font.family: "JetBrainsMono Nerd Font"
+                            font.pixelSize: 15
+                            font.bold: true
+                            color: root.palette.foreground
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.isGerman
+                                ? "Speichert die Positionen von Maus-/RGB-/Headset-/Theme-Widget."
+                                : "Saves the positions of the Mouse/RGB/Headset/Theme widgets."
+                            font.family: "JetBrainsMono Nerd Font"
+                            font.pixelSize: 11
+                            color: root.palette.color8
+                            wrapMode: Text.WordWrap
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                radius: 6
+                                color: "#0f111a"
+                                border.width: 1
+                                border.color: Qt.rgba(0.478, 0.635, 0.969, 0.3)
+
+                                TextInput {
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    text: bar.widgetProfileNameInput
+                                    onTextEdited: bar.widgetProfileNameInput = text
+                                    maximumLength: 40
+                                    font.family: "JetBrainsMono Nerd Font"
+                                    font.pixelSize: 12
+                                    color: root.palette.foreground
+                                    selectByMouse: true
+                                    validator: RegularExpressionValidator { regularExpression: /[A-Za-z0-9 _-]*/ }
+
+                                    Text {
+                                        visible: parent.text === ""
+                                        text: root.isGerman ? "Name…" : "Name…"
+                                        font: parent.font
+                                        color: root.palette.color8
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: 70
+                                Layout.preferredHeight: 30
+                                radius: 6
+                                readonly property bool valid: bar.widgetProfileNameInput.trim().length > 0
+                                color: !valid ? Qt.rgba(0.478, 0.635, 0.969, 0.1) : (profileSaveArea.containsMouse ? root.palette.accent : Qt.rgba(0.478, 0.635, 0.969, 0.25))
+                                opacity: valid ? 1.0 : 0.5
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: root.isGerman ? "Speichern" : "Save"
+                                    font.family: "JetBrainsMono Nerd Font"
+                                    font.pixelSize: 11
+                                    color: profileSaveArea.containsMouse ? "#0f111a" : root.palette.foreground
+                                }
+
+                                MouseArea {
+                                    id: profileSaveArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    enabled: parent.valid
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        widgetProfilesSave.command = ["python3", root.scriptsDir + "/widget_pos_presets.py", "save", bar.widgetProfileNameInput.trim()]
+                                        widgetProfilesSave.running = true
+                                        bar.widgetProfileNameInput = ""
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            color: Qt.rgba(0.478, 0.635, 0.969, 0.2)
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 3
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                radius: 8
+                                color: profileDefaultArea.containsMouse ? Qt.rgba(0.478, 0.635, 0.969, 0.18) : (bar.widgetProfilesDefault.current ? Qt.rgba(0.478, 0.635, 0.969, 0.1) : "transparent")
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    spacing: 6
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: root.isGerman ? "Standard (Auto-Layout)" : "Default (auto layout)"
+                                        font.family: "JetBrainsMono Nerd Font"
+                                        font.pixelSize: 12
+                                        color: root.palette.foreground
+                                    }
+                                    Text {
+                                        visible: bar.widgetProfilesDefault.current
+                                        text: ""
+                                        font.family: "JetBrainsMono Nerd Font"
+                                        font.pixelSize: 11
+                                        color: root.palette.accent
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: profileDefaultArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        widgetProfilesLoad.command = ["python3", root.scriptsDir + "/widget_pos_presets.py", "load", "Default"]
+                                        widgetProfilesLoad.running = true
+                                    }
+                                }
+                            }
+
+                            Repeater {
+                                model: bar.widgetProfilesList
+
+                                Rectangle {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 30
+                                    radius: 8
+                                    color: profileRowArea.containsMouse ? Qt.rgba(0.478, 0.635, 0.969, 0.18) : (modelData.current ? Qt.rgba(0.478, 0.635, 0.969, 0.1) : "transparent")
+
+                                    // Declared before the row content below, same stacking trick
+                                    // as ThemeWidget's presets popup: the trash icon's own
+                                    // MouseArea (a later sibling) claims its own area first.
+                                    MouseArea {
+                                        id: profileRowArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            widgetProfilesLoad.command = ["python3", root.scriptsDir + "/widget_pos_presets.py", "load", modelData.name]
+                                            widgetProfilesLoad.running = true
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        spacing: 6
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: modelData.name
+                                            elide: Text.ElideRight
+                                            font.family: "JetBrainsMono Nerd Font"
+                                            font.pixelSize: 12
+                                            color: root.palette.foreground
+                                        }
+                                        Text {
+                                            visible: modelData.current
+                                            text: ""
+                                            font.family: "JetBrainsMono Nerd Font"
+                                            font.pixelSize: 11
+                                            color: root.palette.accent
+                                        }
+                                        Rectangle {
+                                            width: 20; height: 20
+                                            radius: 5
+                                            color: profileDeleteArea.containsMouse ? root.palette.color1 : "transparent"
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: ""
+                                                font.family: "JetBrainsMono Nerd Font"
+                                                font.pixelSize: 10
+                                                color: profileDeleteArea.containsMouse ? "#0f111a" : root.palette.color8
+                                            }
+
+                                            MouseArea {
+                                                id: profileDeleteArea
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    widgetProfilesDelete.command = ["python3", root.scriptsDir + "/widget_pos_presets.py", "delete", modelData.name]
+                                                    widgetProfilesDelete.running = true
                                                 }
                                             }
                                         }

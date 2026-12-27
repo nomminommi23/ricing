@@ -19,7 +19,16 @@ PanelWindow {
     // which was either too tight (overlapping at 100%) or too wide (gap too big at the
     // normal 2-digit case) - mouseWidgetRight below is read live from `hyprctl layers`
     // and this always sits a fixed, normal-looking gap past wherever that actually ends.
-    margins { top: 50; left: widget.mouseWidgetRight + 10 }
+    // Overridden entirely once a custom position has been dragged-and-saved (see
+    // customLeft/customTop below) - then this auto layout is simply never consulted.
+    margins {
+        top: widget.effectiveTop
+        left: widget.effectiveLeft
+    }
+    // Exposed so the settings popup below can follow this widget to wherever it
+    // actually is (auto layout or dragged) instead of a fixed spot on the screen.
+    readonly property int effectiveTop: widget.customTop >= 0 ? widget.customTop : 50
+    readonly property int effectiveLeft: widget.customLeft >= 0 ? widget.customLeft : widget.mouseWidgetRight + 10
     implicitWidth: visible ? 30 : 0
     implicitHeight: 34
     visible: available
@@ -67,6 +76,35 @@ PanelWindow {
     // restart while MouseWidget's own status query (which this one races) is still
     // pending - worst case this just starts a little wide for a moment, not overlapping.
     property int mouseWidgetRight: 79
+
+    // Drag-to-reposition: -1 means "no override yet, use the auto layout above".
+    // editMode is driven by the taskbar's single global edit-mode button (see
+    // Bar.qml + setEditMode below), not a per-widget toggle.
+    property bool editMode: false
+    property int customLeft: -1
+    property int customTop: -1
+    // Keeps a dragged widget from ever being parked fully off-screen (or straddling an
+    // edge after a resolution/monitor change) - both the live drag and a position loaded
+    // from disk are clamped into [edgeMargin, screen size - own size - edgeMargin].
+    // See MouseWidget.qml's identical property for why this is 10.
+    readonly property int edgeMargin: 10
+    // See MouseWidget.qml's identical property for why this exists.
+    readonly property int barHeight: 34
+
+    function clampX(x) { return Math.max(widget.edgeMargin, Math.min(widget.screen.width - widget.implicitWidth - widget.edgeMargin, x)) }
+    function clampY(y) { return Math.max(widget.edgeMargin, Math.min(widget.screen.height - widget.barHeight - widget.implicitHeight - widget.edgeMargin, y)) }
+
+    function savePosition() {
+        posSave.command = ["python3", widget.scriptsDir + "/widget_pos.py", "set", "rgb-widget",
+                            Math.round(widget.customLeft).toString(), Math.round(widget.customTop).toString()]
+        posSave.running = true
+    }
+
+    function resetPosition() {
+        widget.customLeft = -1
+        widget.customTop = -1
+        posClear.running = true
+    }
 
     function argb(hex, alpha) {
         var a = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, "0")
@@ -125,6 +163,35 @@ PanelWindow {
     Timer { interval: 300; running: true; repeat: false; onTriggered: { widget.refreshPalette(); statusProc.running = true } }
     Timer { interval: 60000; running: true; repeat: true; onTriggered: statusProc.running = true }
 
+    function loadPosition() { posLoad.running = true }
+
+    Process {
+        id: posLoad
+        command: ["python3", widget.scriptsDir + "/widget_pos.py", "get"]
+        stdout: StdioCollector { id: posLoadCollector }
+        onExited: {
+            widget.customLeft = -1
+            widget.customTop = -1
+            try {
+                var p = JSON.parse(posLoadCollector.text)["rgb-widget"]
+                if (p) { widget.customLeft = widget.clampX(p.left); widget.customTop = widget.clampY(p.top) }
+            } catch (e) {}
+        }
+    }
+    Timer { interval: 100; running: true; repeat: false; onTriggered: widget.loadPosition() }
+
+    Connections {
+        target: widget.screen
+        function onWidthChanged() { if (widget.customLeft >= 0) widget.customLeft = widget.clampX(widget.customLeft) }
+        function onHeightChanged() { if (widget.customTop >= 0) widget.customTop = widget.clampY(widget.customTop) }
+    }
+
+    Process { id: posSave }
+    Process {
+        id: posClear
+        command: ["python3", widget.scriptsDir + "/widget_pos.py", "clear", "rgb-widget"]
+    }
+
     Process {
         id: mouseWidgetGeom
         command: ["bash", "-c", "hyprctl layers -j 2>/dev/null | python3 -c \"import json,sys; d=json.load(sys.stdin); [print(l['x']+l['w']) for m in d.values() for lv in m.get('levels',{}).values() for l in lv if l.get('namespace')=='mouse-widget']\" 2>/dev/null | head -1"]
@@ -152,14 +219,22 @@ PanelWindow {
         function changed(): void {
             widget.refreshPalette()
         }
+
+        function setEditMode(on: string): void {
+            widget.editMode = (on === "1")
+        }
+
+        function reloadPosition(): void {
+            widget.loadPosition()
+        }
     }
 
     Rectangle {
         anchors.fill: parent
         radius: 10
         color: (mouseArea.containsMouse || widget.settingsOpen) ? widget.palette.accent : widget.argb(widget.palette.widget_color, widget.widgetOpacity)
-        border.width: 1
-        border.color: Qt.rgba(0.478, 0.635, 0.969, 0.4)
+        border.width: widget.editMode ? 2 : 1
+        border.color: widget.editMode ? widget.palette.accent : Qt.rgba(0.478, 0.635, 0.969, 0.4)
 
         Text {
             anchors.centerIn: parent
@@ -173,7 +248,26 @@ PanelWindow {
             id: mouseArea
             anchors.fill: parent
             hoverEnabled: true
+            cursorShape: widget.editMode ? Qt.SizeAllCursor : Qt.ArrowCursor
+            property real pressX: 0
+            property real pressY: 0
+            onPressed: (mouse) => {
+                if (!widget.editMode) return
+                if (widget.customLeft < 0) widget.customLeft = widget.mouseWidgetRight + 10
+                if (widget.customTop < 0) widget.customTop = 50
+                pressX = mouse.x
+                pressY = mouse.y
+            }
+            onPositionChanged: (mouse) => {
+                if (!widget.editMode || !pressed) return
+                widget.customLeft = widget.clampX(widget.customLeft + (mouse.x - pressX))
+                widget.customTop = widget.clampY(widget.customTop + (mouse.y - pressY))
+            }
+            onReleased: {
+                if (widget.editMode) widget.savePosition()
+            }
             onClicked: {
+                if (widget.editMode) return
                 widget.settingsOpen = !widget.settingsOpen
                 if (widget.settingsOpen) { widget.refreshPalette(); statusProc.running = true }
             }
@@ -187,7 +281,12 @@ PanelWindow {
             id: settingsWindow
             screen: widget.screen
             anchors { top: true; left: true }
-            margins { top: 88; left: 10 }
+            // Follows the pill wherever it currently is (auto layout or dragged),
+            // clamped on-screen the same way the pill itself is.
+            margins {
+                left: Math.max(widget.edgeMargin, Math.min(widget.screen.width - settingsWindow.implicitWidth - widget.edgeMargin, widget.effectiveLeft))
+                top: Math.max(widget.edgeMargin, Math.min(widget.screen.height - widget.barHeight - settingsWindow.implicitHeight - widget.edgeMargin, widget.effectiveTop + widget.implicitHeight + 6))
+            }
             implicitWidth: 300
             implicitHeight: Math.min(settingsCol.implicitHeight + 24, widget.screen.height - 80)
             color: "transparent"
@@ -219,6 +318,32 @@ PanelWindow {
                         id: settingsCol
                         width: parent.width
                         spacing: 14
+
+                        // ---- drag-to-reposition (edit mode toggled globally from the
+                        // taskbar's own button - see Bar.qml) ----
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            visible: widget.customLeft >= 0
+                            radius: 8
+                            color: resetPosArea.containsMouse ? widget.argb(widget.palette.color8, 0.5) : widget.argb(widget.palette.color8, 0.3)
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: widget.isGerman ? "Position zurücksetzen" : "Reset position"
+                                font.family: "JetBrainsMono Nerd Font"
+                                font.pixelSize: 12
+                                color: widget.palette.foreground
+                            }
+
+                            MouseArea {
+                                id: resetPosArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: widget.resetPosition()
+                            }
+                        }
 
                         Rectangle {
                             Layout.fillWidth: true
