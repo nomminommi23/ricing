@@ -31,7 +31,10 @@ PanelWindow {
     readonly property int effectiveLeft: widget.customLeft >= 0 ? widget.customLeft : widget.mouseWidgetRight + 10
     implicitWidth: visible ? 30 : 0
     implicitHeight: 34
-    visible: available
+    // Set via IPC (setHidden) while the server dashboard is open, since it's full-width
+    // and would otherwise overlap this corner.
+    property bool forceHidden: false
+    visible: available && !widget.forceHidden
     color: "transparent"
     WlrLayershell.namespace: "rgb-widget"
     WlrLayershell.layer: WlrLayer.Bottom
@@ -226,6 +229,10 @@ PanelWindow {
 
         function reloadPosition(): void {
             widget.loadPosition()
+        }
+
+        function setHidden(on: string): void {
+            widget.forceHidden = (on === "true")
         }
     }
 

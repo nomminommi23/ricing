@@ -348,6 +348,36 @@ Variants {
         readonly property var serverHosts: ["", "gaming-mit-nommi.de", "nomminommi23.de"]
         readonly property var serverShortNames: ["", "gaming-mit-nommi", "nomminommi23"]
         readonly property string serverShortName: bar.serverShortNames[bar.statsMode]
+        // Opened by clicking the hostname+ping pill below - see ServerDashboard.qml.
+        // Only ever meaningful while a server is actually selected, so switching back
+        // to PC mode (which hides that pill) closes it too, instead of leaving an
+        // orphaned dashboard open for a mode that no longer has any data for it.
+        property bool serverDashboardOpen: false
+        // Shared with ServerDashboard.qml (reads these via targetBar) so its concave
+        // top fillets use the exact same side margin and radius as whatever this bar
+        // assumes - one source of truth instead of the same numbers hand-copied into
+        // both files.
+        readonly property int dashboardSideMargin: 80
+        readonly property real dashboardTopFilletRadius: 32
+        // The bar's line (this window) and the dashboard's top fillet (a separate
+        // PanelWindow starting in the very next screen row) can never share a pixel row,
+        // so at 1:1 the two meet with a visible 1px vertical step even though they're
+        // mathematically continuous. Letting the bar's own line run a few px further
+        // across that seam - with the curve's stroke trimmed back by the same amount,
+        // see ServerDashboard.qml - keeps the whole overlap in this one crisp line instead.
+        readonly property real dashboardSeamOverlapPx: 7
+        // The dashboard is full-width and the corner widgets' concave-fillet clearance
+        // can't be tuned to dodge their draggable positions, so just hide them for as
+        // long as it's open instead.
+        onServerDashboardOpenChanged: bar.setCornerWidgetsHidden(bar.serverDashboardOpen)
+        function setCornerWidgetsHidden(hidden) {
+            var val = hidden ? "true" : "false"
+            cornerWidgetsHideProc.command = ["bash", "-c",
+                "for t in theme-widget mouse-widget rgb-widget headset-widget; do " +
+                "quickshell -c default ipc call \"$t\" setHidden " + val + "; done"]
+            cornerWidgetsHideProc.running = true
+        }
+        Process { id: cornerWidgetsHideProc }
         property bool serverLoading: false
         property bool serverAvailable: false
         // Same shape as stats.sh's own output (see its comment) minus GPU/temp, which
@@ -379,21 +409,35 @@ Variants {
 
         function cycleStatsMode() { bar.statsMode = (bar.statsMode + 1) % 3 }
 
+        // Re-reads bar.statsMode and writes it straight into both Processes' command
+        // arrays before starting them, rather than relying on command's own binding to
+        // bar.statsMode to have already re-evaluated by the time .running flips - it
+        // doesn't reliably: switching servers back-to-back (e.g. from the dashboard's
+        // node list) was found to still query the *previous* host, because Process
+        // only reads command at actual process-start time, not eagerly on every
+        // dependency change.
+        function startServerFetch() {
+            var host = bar.serverHosts[bar.statsMode] || "gaming-mit-nommi.de"
+            serverStatsProc.command = ["bash", root.scriptsDir + "/server_stats.sh", host]
+            serverPingProc.command = ["bash", "-c", "ping -c 1 -W 2 \"$0\" 2>/dev/null | grep -oP 'time=\\K[0-9.]+'", host]
+            serverStatsProc.running = true
+            serverPingProc.running = true
+        }
+
         onStatsModeChanged: {
             if (bar.statsMode !== 0) {
                 bar.serverAvailable = false
                 bar.serverDiskIndex = 0
                 bar.serverLoading = true
                 bar.serverPingMs = -1
-                serverStatsProc.running = true
-                serverPingProc.running = true
+                bar.startServerFetch()
+            } else {
+                bar.serverDashboardOpen = false
             }
         }
 
         Process {
             id: serverPingProc
-            command: ["bash", "-c", "ping -c 1 -W 2 \"$0\" 2>/dev/null | grep -oP 'time=\\K[0-9.]+'",
-                      bar.serverHosts[bar.statsMode] || "gaming-mit-nommi.de"]
             stdout: StdioCollector { id: serverPingCollector }
             onExited: {
                 var t = serverPingCollector.text.trim()
@@ -403,7 +447,6 @@ Variants {
 
         Process {
             id: serverStatsProc
-            command: ["bash", root.scriptsDir + "/server_stats.sh", bar.serverHosts[bar.statsMode] || "gaming-mit-nommi.de"]
             stdout: StdioCollector { id: serverStatsCollector }
             onExited: {
                 bar.serverLoading = false
@@ -439,7 +482,7 @@ Variants {
             interval: 60000
             running: bar.statsMode !== 0
             repeat: true
-            onTriggered: { bar.serverLoading = true; serverStatsProc.running = true; serverPingProc.running = true }
+            onTriggered: { bar.serverLoading = true; bar.startServerFetch() }
         }
 
         property bool notifOpen: false
@@ -729,11 +772,30 @@ Variants {
 
         Rectangle {
             anchors.fill: parent
-            color: root.argb(root.palette.bar_color, root.barOpacity)
+            // While the dashboard is open, match its fill opacity (popupOpacity, both use
+            // the same bar_color) instead of the bar's usual much-more-translucent
+            // barOpacity, so the bar and dashboard read as one continuous solid surface
+            // rather than a see-through strip sitting on top of a solid panel.
+            color: root.argb(root.palette.bar_color, bar.serverDashboardOpen ? root.popupOpacity : root.barOpacity)
+            Behavior on color { ColorAnimation { duration: 150 } }
         }
 
+        // While the dashboard is open, this line only covers the two strips outside its
+        // panel (0..sideMargin and width-sideMargin..width) - across the panel's own
+        // width it isn't drawn at all, because the panel's own concave-fillet border
+        // takes over there instead: the line effectively dips down and runs around the
+        // dashboard's outline rather than cutting straight across in front of it.
         Rectangle {
-            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+            x: 0
+            width: bar.serverDashboardOpen ? (bar.dashboardSideMargin + bar.dashboardSeamOverlapPx) : bar.width
+            anchors.bottom: parent.bottom
+            height: 1
+            color: root.argb(root.palette.accent, 0.45)
+        }
+        Rectangle {
+            x: bar.width - bar.dashboardSideMargin - bar.dashboardSeamOverlapPx
+            width: bar.serverDashboardOpen ? (bar.dashboardSideMargin + bar.dashboardSeamOverlapPx) : 0
+            anchors.bottom: parent.bottom
             height: 1
             color: root.argb(root.palette.accent, 0.45)
         }
@@ -1449,15 +1511,26 @@ Variants {
             // (load + per-core for cpu, used/total for mem, per-mount + I/O for disk,
             // with the same click-to-cycle-mount on disk) - see the shared tooltip
             // LazyLoader further down, which now also serves these three hover keys.
+            // This pill is also the open/close button for ServerDashboard.qml, per
+            // nico's request - click toggles it, same affordance as every other
+            // clickable pill in this bar (hover tint + pointing-hand cursor).
             Rectangle {
                 id: serverLabelPill
                 visible: !bar.taskbarMode && bar.statsMode !== 0
                 Layout.preferredWidth: visible ? serverLabelRow.implicitWidth + 16 : 0
                 Layout.preferredHeight: 26
                 radius: 10
-                color: root.argb(root.palette.pill_color, root.pillOpacity)
+                color: serverLabelArea.containsMouse ? root.argb(root.palette.accent, 0.3) : root.argb(root.palette.pill_color, root.pillOpacity)
 
                 readonly property color statusColor: bar.serverLoading ? root.palette.color8 : (bar.serverAvailable ? root.palette.color2 : root.palette.color1)
+
+                MouseArea {
+                    id: serverLabelArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.serverDashboardOpen = !bar.serverDashboardOpen
+                }
 
                 Row {
                     id: serverLabelRow
@@ -2297,6 +2370,14 @@ Variants {
                         }
                     }
                 }
+            }
+        }
+
+        LazyLoader {
+            active: bar.serverDashboardOpen && Hyprland.focusedMonitor !== null && bar.modelData.name === Hyprland.focusedMonitor.name
+
+            ServerDashboard {
+                targetBar: bar
             }
         }
 

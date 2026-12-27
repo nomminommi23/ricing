@@ -13,6 +13,10 @@ x-scheme-handler/mailto=userapp-Thunderbird-8Z5GQ3.desktop
 message/rfc822=userapp-Thunderbird-8Z5GQ3.desktop
 x-scheme-handler/mid=userapp-Thunderbird-8Z5GQ3.desktop
 x-scheme-handler/claude-cli=claude-code-url-handler.desktop
+x-scheme-handler/jetbrains=jetbrainsd.desktop
+x-scheme-handler/net.thunderbird=userapp-Thunderbird-U3DQT3.desktop
+x-scheme-handler/rpi-imager=com.raspberrypi.rpi-imager-uri-handler.desktop
+x-scheme-handler/discord-450485984333660181=discord-450485984333660181.desktop
 
 [Added Associations]
 x-scheme-handler/http=zen.desktop;
@@ -27,3 +31,5 @@ application/x-extension-xhtml=zen.desktop;
 application/x-extension-xht=zen.desktop;
 x-scheme-handler/mailto=userapp-Thunderbird-8Z5GQ3.desktop;
 x-scheme-handler/mid=userapp-Thunderbird-8Z5GQ3.desktop;
+x-scheme-handler/net.thunderbird=userapp-Thunderbird-U3DQT3.desktop;
+image/gif=zen.desktop;

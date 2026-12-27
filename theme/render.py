@@ -145,7 +145,7 @@ def reload_apps():
     # targets since they're all separate top-level QML components) to re-fetch the
     # palette, for the bits of it (pill/popup/bar/widget opacity) that only live in QML,
     # not another app's config file. A no-op if quickshell isn't running.
-    for target in ("theme", "theme-widget", "rgb-widget", "mouse-widget"):
+    for target in ("theme", "theme-widget", "rgb-widget", "mouse-widget", "headset-widget", "server-dashboard"):
         subprocess.run(["quickshell", "-c", "default", "ipc", "call", target, "changed"],
                         check=False, capture_output=True, timeout=3)
     # Best-effort: nudge already-running KDE/Qt apps (Dolphin, etc.) to re-read kdeglobals.

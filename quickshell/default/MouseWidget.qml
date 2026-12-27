@@ -30,7 +30,10 @@ PanelWindow {
     readonly property int effectiveLeft: widget.customLeft >= 0 ? widget.customLeft : 10
     implicitWidth: visible ? row.implicitWidth + 16 : 0
     implicitHeight: 34
-    visible: available
+    // Set via IPC (setHidden) while the server dashboard is open, since it's full-width
+    // and would otherwise overlap this corner.
+    property bool forceHidden: false
+    visible: available && !widget.forceHidden
     color: "transparent"
     WlrLayershell.namespace: "mouse-widget"
     WlrLayershell.layer: WlrLayer.Bottom
@@ -221,6 +224,10 @@ PanelWindow {
         // Broadcast by widget_pos_presets.py after switching the active layout profile.
         function reloadPosition(): void {
             widget.loadPosition()
+        }
+
+        function setHidden(on: string): void {
+            widget.forceHidden = (on === "true")
         }
     }
 

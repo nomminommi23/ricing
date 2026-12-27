@@ -28,6 +28,10 @@ PanelWindow {
     readonly property int effectiveLeft: widget.customLeft >= 0 ? widget.customLeft : 10
     implicitWidth: row.implicitWidth + 16
     implicitHeight: 34
+    // Set via IPC (setHidden) while the server dashboard is open, since it's full-width
+    // and would otherwise overlap this corner.
+    property bool forceHidden: false
+    visible: !widget.forceHidden
     color: "transparent"
     WlrLayershell.namespace: "theme-widget"
     // Bottom, not Top: this sits on the desktop, not over normal windows. The popups below
@@ -321,6 +325,10 @@ PanelWindow {
 
         function setEditMode(on: string): void {
             widget.editMode = (on === "1")
+        }
+
+        function setHidden(on: string): void {
+            widget.forceHidden = (on === "true")
         }
 
         function reloadPosition(): void {
