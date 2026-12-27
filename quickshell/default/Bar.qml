@@ -336,6 +336,112 @@ Variants {
             stdout: StdioCollector {}
             onExited: bar.refreshWidgetProfiles()
         }
+
+        // ---- server stats: cycles the main (non-taskbar) mode between this PC's own
+        // hardware pills and a read-only CPU/RAM/disk/load snapshot of one of nico's two
+        // servers over SSH - passwordless root access already set up for the
+        // nommi-server-admin skill, this just reuses it on a timer. Only the currently
+        // shown server is ever polled, and only while it's actually the one on screen -
+        // switching away (or back to the PC) stops the timer, so neither server gets
+        // queried in the background for no reason. 0 = this PC, 1/2 = a server.
+        property int statsMode: 0
+        readonly property var serverHosts: ["", "gaming-mit-nommi.de", "nomminommi23.de"]
+        readonly property var serverShortNames: ["", "gaming-mit-nommi", "nomminommi23"]
+        readonly property string serverShortName: bar.serverShortNames[bar.statsMode]
+        property bool serverLoading: false
+        property bool serverAvailable: false
+        // Same shape as stats.sh's own output (see its comment) minus GPU/temp, which
+        // don't apply to a VPS - mem%% is MemAvailable-based like the local mem pill, not
+        // naive used/total, and mounts/perCore mirror the local cpu/disk tooltips exactly.
+        property int serverCpuPct: 0
+        property int serverMemPct: 0
+        property real serverMemUsed: 0
+        property real serverMemTotal: 0
+        property string serverLoad1: "0.00"
+        property string serverLoad5: "0.00"
+        property string serverLoad15: "0.00"
+        property var serverPerCore: []
+        property var serverDiskMounts: []
+        property int serverDiskIndex: 0
+        readonly property var serverCurrentDisk: serverDiskMounts.length > serverDiskIndex
+            ? serverDiskMounts[serverDiskIndex]
+            : { path: "/", pct: 0, total: 0, used: 0, avail: 0, device: "", readKBps: 0, writeKBps: 0 }
+        // No GPU/temp pill: verified on both hosts there's nothing real to read (no
+        // `sensors`, no /sys/class/thermal zones, lspci shows only a paravirtual display
+        // adapter) - a VPS's hypervisor just doesn't pass physical sensors through.
+        property string serverNetDevice: ""
+        property real serverNetRxKBps: 0
+        property real serverNetTxKBps: 0
+        // Measured from this PC, not over the SSH session like everything else above -
+        // an SSH round trip says nothing about the actual link latency to the server.
+        // -1 = no reply yet (unknown or unreachable).
+        property real serverPingMs: -1
+
+        function cycleStatsMode() { bar.statsMode = (bar.statsMode + 1) % 3 }
+
+        onStatsModeChanged: {
+            if (bar.statsMode !== 0) {
+                bar.serverAvailable = false
+                bar.serverDiskIndex = 0
+                bar.serverLoading = true
+                bar.serverPingMs = -1
+                serverStatsProc.running = true
+                serverPingProc.running = true
+            }
+        }
+
+        Process {
+            id: serverPingProc
+            command: ["bash", "-c", "ping -c 1 -W 2 \"$0\" 2>/dev/null | grep -oP 'time=\\K[0-9.]+'",
+                      bar.serverHosts[bar.statsMode] || "gaming-mit-nommi.de"]
+            stdout: StdioCollector { id: serverPingCollector }
+            onExited: {
+                var t = serverPingCollector.text.trim()
+                bar.serverPingMs = t !== "" ? parseFloat(t) : -1
+            }
+        }
+
+        Process {
+            id: serverStatsProc
+            command: ["bash", root.scriptsDir + "/server_stats.sh", bar.serverHosts[bar.statsMode] || "gaming-mit-nommi.de"]
+            stdout: StdioCollector { id: serverStatsCollector }
+            onExited: {
+                bar.serverLoading = false
+                var p = serverStatsCollector.text.trim().split("|")
+                if (p.length < 8) { bar.serverAvailable = false; return }
+                bar.serverAvailable = true
+                bar.serverCpuPct = parseInt(p[0]) || 0
+                bar.serverMemPct = parseInt(p[1]) || 0
+                bar.serverMemUsed = parseFloat(p[2]) || 0
+                bar.serverMemTotal = parseFloat(p[3]) || 0
+                bar.serverLoad1 = p[4]
+                bar.serverLoad5 = p[5]
+                bar.serverLoad15 = p[6]
+                bar.serverPerCore = p[7] !== "" ? p[7].split(",").map(Number) : []
+                bar.serverDiskMounts = p.length > 8 && p[8] !== "" ? p[8].split(";").map(function (m) {
+                    var f = m.split(",")
+                    return {
+                        path: f[0], pct: parseInt(f[1]) || 0, total: parseFloat(f[2]) || 0,
+                        used: parseFloat(f[3]) || 0, avail: parseFloat(f[4]) || 0, device: f[5] || "",
+                        readKBps: parseFloat(f[6]) || 0, writeKBps: parseFloat(f[7]) || 0
+                    }
+                }) : []
+                if (bar.serverDiskIndex >= bar.serverDiskMounts.length) bar.serverDiskIndex = 0
+                bar.serverNetDevice = p.length > 9 ? p[9] : ""
+                bar.serverNetRxKBps = p.length > 10 ? (parseFloat(p[10]) || 0) : 0
+                bar.serverNetTxKBps = p.length > 11 ? (parseFloat(p[11]) || 0) : 0
+            }
+        }
+
+        // 60s, only while a server is actually the one being shown - see the property
+        // block's comment above for why.
+        Timer {
+            interval: 60000
+            running: bar.statsMode !== 0
+            repeat: true
+            onTriggered: { bar.serverLoading = true; serverStatsProc.running = true; serverPingProc.running = true }
+        }
+
         property bool notifOpen: false
         property var notifList: []
         property bool taskbarMode: false
@@ -1044,7 +1150,7 @@ Variants {
             Rectangle {
                 id: trayPill
                 readonly property int count: SystemTray.items.values.length
-                visible: count > 0 && !bar.taskbarMode
+                visible: count > 0 && !bar.taskbarMode && bar.statsMode === 0
                 Layout.preferredWidth: visible ? trayRow.implicitWidth + 16 : 0
                 Layout.preferredHeight: 26
                 radius: 10
@@ -1090,7 +1196,7 @@ Variants {
 
             Rectangle {
                 id: cpuPill
-                visible: !bar.taskbarMode
+                visible: !bar.taskbarMode && bar.statsMode === 0
                 Layout.preferredWidth: cpuRow.implicitWidth + 14
                 Layout.preferredHeight: 26
                 radius: 10
@@ -1129,7 +1235,7 @@ Variants {
 
             Rectangle {
                 id: memPill
-                visible: !bar.taskbarMode
+                visible: !bar.taskbarMode && bar.statsMode === 0
                 Layout.preferredWidth: memRow.implicitWidth + 20
                 Layout.preferredHeight: 26
                 radius: 10
@@ -1165,7 +1271,7 @@ Variants {
 
             Rectangle {
                 id: diskPill
-                visible: !bar.taskbarMode
+                visible: !bar.taskbarMode && bar.statsMode === 0
                 Layout.preferredWidth: diskRow.implicitWidth + 20
                 Layout.preferredHeight: 26
                 radius: 10
@@ -1202,7 +1308,7 @@ Variants {
 
             Rectangle {
                 id: gpuPill
-                visible: bar.gpuAvailable && !bar.taskbarMode
+                visible: bar.gpuAvailable && !bar.taskbarMode && bar.statsMode === 0
                 Layout.preferredWidth: visible ? gpuRow.implicitWidth + 14 : 0
                 Layout.preferredHeight: 26
                 radius: 10
@@ -1239,7 +1345,7 @@ Variants {
 
             Rectangle {
                 id: volumePill
-                visible: !bar.taskbarMode
+                visible: !bar.taskbarMode && bar.statsMode === 0
                 Layout.preferredWidth: volRow.implicitWidth + 20
                 Layout.preferredHeight: 26
                 radius: 10
@@ -1285,7 +1391,7 @@ Variants {
 
             Rectangle {
                 id: networkPill
-                visible: !bar.taskbarMode
+                visible: !bar.taskbarMode && bar.statsMode === 0
                 Layout.preferredWidth: netRow.implicitWidth + 20
                 Layout.preferredHeight: 26
                 radius: 10
@@ -1334,6 +1440,190 @@ Variants {
                             publicIpProc.running = true
                         }
                     }
+                }
+            }
+
+            // ---- server stats pills: shown instead of the PC hardware pills above
+            // while bar.statsMode !== 0 (see its property block for the polling logic).
+            // Same depth as the PC pills above: hovering shows the same kind of tooltip
+            // (load + per-core for cpu, used/total for mem, per-mount + I/O for disk,
+            // with the same click-to-cycle-mount on disk) - see the shared tooltip
+            // LazyLoader further down, which now also serves these three hover keys.
+            Rectangle {
+                id: serverLabelPill
+                visible: !bar.taskbarMode && bar.statsMode !== 0
+                Layout.preferredWidth: visible ? serverLabelRow.implicitWidth + 16 : 0
+                Layout.preferredHeight: 26
+                radius: 10
+                color: root.argb(root.palette.pill_color, root.pillOpacity)
+
+                readonly property color statusColor: bar.serverLoading ? root.palette.color8 : (bar.serverAvailable ? root.palette.color2 : root.palette.color1)
+
+                Row {
+                    id: serverLabelRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Text {
+                        text: "\uf233"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 13
+                        color: serverLabelPill.statusColor
+                    }
+                    Text {
+                        text: bar.serverShortName
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 13
+                        color: root.palette.foreground
+                    }
+                    Text {
+                        text: bar.serverPingMs >= 0 ? (Math.round(bar.serverPingMs) + " ms") : "–"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 13
+                        color: root.palette.color8
+                    }
+                }
+            }
+
+            Rectangle {
+                id: serverCpuPill
+                visible: !bar.taskbarMode && bar.statsMode !== 0
+                Layout.preferredWidth: visible ? serverCpuRow.implicitWidth + 14 : 0
+                Layout.preferredHeight: 26
+                radius: 10
+                color: root.argb(root.palette.pill_color, root.pillOpacity)
+
+                Row {
+                    id: serverCpuRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    Text {
+                        text: "\uf2db"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 13
+                        color: "#7aa2f7"
+                    }
+                    Text {
+                        text: bar.serverAvailable ? (bar.serverCpuPct + "%") : "–"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 13
+                        width: valueFont.advanceWidth("100%")
+                        horizontalAlignment: Text.AlignRight
+                        color: root.palette.foreground
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onEntered: bar.hovered = "server-cpu"
+                    onExited: bar.hovered = ""
+                }
+            }
+
+            Rectangle {
+                id: serverMemPill
+                visible: !bar.taskbarMode && bar.statsMode !== 0
+                Layout.preferredWidth: visible ? serverMemRow.implicitWidth + 20 : 0
+                Layout.preferredHeight: 26
+                radius: 10
+                color: root.argb(root.palette.pill_color, root.pillOpacity)
+
+                Row {
+                    id: serverMemRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Text {
+                        text: "\uefc5"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 13
+                        color: root.palette.color6
+                    }
+                    Text {
+                        text: bar.serverAvailable ? (bar.serverMemPct + "%") : "–"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 13
+                        width: valueFont.advanceWidth("100%")
+                        horizontalAlignment: Text.AlignRight
+                        color: root.palette.foreground
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onEntered: bar.hovered = "server-mem"
+                    onExited: bar.hovered = ""
+                }
+            }
+
+            Rectangle {
+                id: serverDiskPill
+                visible: !bar.taskbarMode && bar.statsMode !== 0
+                Layout.preferredWidth: visible ? serverDiskRow.implicitWidth + 20 : 0
+                Layout.preferredHeight: 26
+                radius: 10
+                color: root.argb(root.palette.pill_color, root.pillOpacity)
+
+                Row {
+                    id: serverDiskRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Text {
+                        text: "\uf0a0"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 13
+                        color: root.palette.foreground
+                    }
+                    Text {
+                        text: bar.serverAvailable ? (bar.serverCurrentDisk.pct + "%") : "–"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 13
+                        width: valueFont.advanceWidth("100%")
+                        horizontalAlignment: Text.AlignRight
+                        color: root.palette.foreground
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onEntered: bar.hovered = "server-disk"
+                    onExited: bar.hovered = ""
+                    onClicked: if (bar.serverDiskMounts.length > 0) bar.serverDiskIndex = (bar.serverDiskIndex + 1) % bar.serverDiskMounts.length
+                }
+            }
+
+            Rectangle {
+                id: serverNetPill
+                visible: !bar.taskbarMode && bar.statsMode !== 0
+                Layout.preferredWidth: visible ? serverNetRow.implicitWidth + 14 : 0
+                Layout.preferredHeight: 26
+                radius: 10
+                color: root.argb(root.palette.pill_color, root.pillOpacity)
+
+                Row {
+                    id: serverNetRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    Text {
+                        text: "󰈀"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 14
+                        color: root.palette.color2
+                    }
+                    Text {
+                        text: bar.serverAvailable ? ("↓" + Math.round(bar.serverNetRxKBps) + " ↑" + Math.round(bar.serverNetTxKBps)) : "–"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 13
+                        color: root.palette.foreground
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onEntered: bar.hovered = "server-net"
+                    onExited: bar.hovered = ""
                 }
             }
 
@@ -1401,6 +1691,33 @@ Variants {
                             bar.refreshWidgetProfiles()
                         }
                     }
+                }
+            }
+
+            Rectangle {
+                id: statsModeBtn
+                visible: bar.taskbarMode
+                Layout.preferredWidth: visible ? 32 : 0
+                Layout.preferredHeight: 26
+                radius: 10
+                color: (statsModeArea.containsMouse || bar.statsMode !== 0) ? root.palette.accent : root.argb(root.palette.pill_color, root.pillOpacity)
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "\uf233"
+                    font.family: "JetBrainsMono Nerd Font"
+                    font.pixelSize: 14
+                    color: (statsModeArea.containsMouse || bar.statsMode !== 0) ? "#0f111a" : root.palette.color12
+                }
+
+                MouseArea {
+                    id: statsModeArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: bar.hovered = "stats-mode"
+                    onExited: bar.hovered = ""
+                    onClicked: bar.cycleStatsMode()
                 }
             }
 
@@ -1486,19 +1803,28 @@ Variants {
             // only has content for these five, so anything else hovered (help, mouse
             // battery, ...) showed it anyway - empty, since nothing here renders for
             // them, stacked right on top of their own dedicated tooltip if they have one.
-            active: ["cpu", "mem", "disk", "gpu", "vol"].includes(bar.hovered)
+            active: ["cpu", "mem", "disk", "gpu", "vol", "server-cpu", "server-mem", "server-disk", "server-net"].includes(bar.hovered)
 
             PanelWindow {
                 screen: bar.modelData
                 anchors { top: true; right: true }
                 margins { top: 34; right: bar.width - (rightRow.x + statsPopupAnchor.x + statsPopupAnchor.width) }
-                implicitWidth: (bar.hovered === "cpu" && bar.perCore.length > 0) ? 320 : (bar.hovered === "vol" ? 300 : (bar.hovered === "disk" ? 340 : 220))
+                // "server-" prefix picks the remote data source further down but shares
+                // every other branch below with its local counterpart (cpu/mem/disk) -
+                // same tooltip depth, just a different host behind the numbers.
+                readonly property bool isServer: bar.hovered.indexOf("server-") === 0
+                readonly property string baseKind: isServer ? bar.hovered.slice(7) : bar.hovered
+                implicitWidth: (baseKind === "cpu" && (isServer ? bar.serverPerCore : bar.perCore).length > 0) ? 320 : (bar.hovered === "vol" ? 300 : (baseKind === "disk" ? 340 : 220))
                 implicitHeight: tooltipCol.implicitHeight + 20
                 color: "transparent"
                 WlrLayershell.namespace: "stats-tooltip"
                 WlrLayershell.layer: WlrLayer.Top
 
-                readonly property var statsPopupAnchor: bar.hovered === "cpu" ? cpuPill : bar.hovered === "mem" ? memPill : bar.hovered === "disk" ? diskPill : bar.hovered === "gpu" ? gpuPill : bar.hovered === "vol" ? volumePill : cpuPill
+                readonly property var statsPopupAnchor: ({
+                    cpu: cpuPill, mem: memPill, disk: diskPill, gpu: gpuPill, vol: volumePill,
+                    "server-cpu": serverCpuPill, "server-mem": serverMemPill, "server-disk": serverDiskPill,
+                    "server-net": serverNetPill,
+                })[bar.hovered] || cpuPill
 
                 Rectangle {
                     anchors.fill: parent
@@ -1520,6 +1846,10 @@ Variants {
                                 disk: root.isGerman ? "Speicher" : "Storage",
                                 gpu: "GPU",
                                 vol: root.isGerman ? "Lautstärke" : "Volume",
+                                "server-cpu": "CPU · " + bar.serverShortName,
+                                "server-mem": (root.isGerman ? "Arbeitsspeicher" : "Memory") + " · " + bar.serverShortName,
+                                "server-disk": (root.isGerman ? "Speicher" : "Storage") + " · " + bar.serverShortName,
+                                "server-net": (root.isGerman ? "Netzwerk" : "Network") + " · " + bar.serverShortName,
                             })[bar.hovered] || ""
                             font.family: "JetBrainsMono Nerd Font"
                             font.pixelSize: 13
@@ -1527,8 +1857,10 @@ Variants {
                             color: root.palette.accent
                         }
                         Text {
-                            visible: bar.hovered === "cpu"
-                            text: (root.isGerman ? "Last (1/5/15 Min): " : "Load (1/5/15 min): ") + bar.load1 + " / " + bar.load5 + " / " + bar.load15
+                            visible: baseKind === "cpu"
+                            text: (root.isGerman ? "Last (1/5/15 Min): " : "Load (1/5/15 min): ") +
+                                (isServer ? bar.serverLoad1 + " / " + bar.serverLoad5 + " / " + bar.serverLoad15
+                                          : bar.load1 + " / " + bar.load5 + " / " + bar.load15)
                             font.family: "JetBrainsMono Nerd Font"
                             font.pixelSize: 12
                             color: root.palette.foreground
@@ -1541,13 +1873,13 @@ Variants {
                             color: root.palette.color12
                         }
                         GridLayout {
-                            visible: bar.hovered === "cpu" && bar.perCore.length > 0
+                            visible: baseKind === "cpu" && (isServer ? bar.serverPerCore : bar.perCore).length > 0
                             columns: 4
                             columnSpacing: 10
                             rowSpacing: 2
 
                             Repeater {
-                                model: bar.perCore
+                                model: isServer ? bar.serverPerCore : bar.perCore
                                 Text {
                                     required property int index
                                     required property var modelData
@@ -1566,34 +1898,37 @@ Variants {
                             color: root.palette.color8
                         }
                         Text {
-                            visible: bar.hovered === "mem"
-                            text: (root.isGerman ? "Belegt: " : "Used: ") + bar.memUsed.toFixed(1) + " / " + bar.memTotal.toFixed(1) + " GiB"
+                            visible: baseKind === "mem"
+                            text: (root.isGerman ? "Belegt: " : "Used: ") +
+                                (isServer ? bar.serverMemUsed.toFixed(1) + " / " + bar.serverMemTotal.toFixed(1)
+                                          : bar.memUsed.toFixed(1) + " / " + bar.memTotal.toFixed(1)) + " GiB"
                             font.family: "JetBrainsMono Nerd Font"
                             font.pixelSize: 12
                             color: root.palette.foreground
                         }
                         ColumnLayout {
-                            visible: bar.hovered === "disk"
+                            visible: baseKind === "disk"
                             Layout.fillWidth: true
                             spacing: 6
 
                             Repeater {
-                                model: bar.diskMounts
+                                model: isServer ? bar.serverDiskMounts : bar.diskMounts
 
                                 ColumnLayout {
                                     required property int index
                                     required property var modelData
+                                    readonly property int activeIndex: isServer ? bar.serverDiskIndex : bar.diskIndex
                                     Layout.fillWidth: true
                                     spacing: 1
 
                                     Text {
-                                        text: (index === bar.diskIndex ? "▸ " : "") + modelData.path + (modelData.device !== "" ? "  (" + modelData.device + ")" : "")
+                                        text: (index === activeIndex ? "▸ " : "") + modelData.path + (modelData.device !== "" ? "  (" + modelData.device + ")" : "")
                                         font.family: "JetBrainsMono Nerd Font"
                                         font.pixelSize: 13
-                                        font.bold: index === bar.diskIndex
+                                        font.bold: index === activeIndex
                                         elide: Text.ElideMiddle
                                         Layout.fillWidth: true
-                                        color: index === bar.diskIndex ? root.palette.foreground : "#9aa5ce"
+                                        color: index === activeIndex ? root.palette.foreground : "#9aa5ce"
                                     }
                                     Text {
                                         text: modelData.pct + "%" + "  ·  " + (root.isGerman ? "Belegt " : "Used ") + modelData.used.toFixed(0) + " / " + modelData.total.toFixed(0) + " GiB" + "  ·  " + (root.isGerman ? "Frei " : "Free ") + modelData.avail.toFixed(0) + " GiB"
@@ -1615,11 +1950,25 @@ Variants {
                             }
                         }
                         Text {
-                            visible: bar.hovered === "disk"
+                            visible: baseKind === "disk" && (isServer ? bar.serverDiskMounts : bar.diskMounts).length > 1
                             text: root.isGerman ? "Klicken zum Wechseln" : "Click to toggle"
                             font.family: "JetBrainsMono Nerd Font"
                             font.pixelSize: 11
                             color: root.palette.color8
+                        }
+                        Text {
+                            visible: bar.hovered === "server-net"
+                            text: (root.isGerman ? "Gerät: " : "Device: ") + (bar.serverNetDevice || "n/a")
+                            font.family: "JetBrainsMono Nerd Font"
+                            font.pixelSize: 12
+                            color: root.palette.color8
+                        }
+                        Text {
+                            visible: bar.hovered === "server-net"
+                            text: " " + root.fmtBitrate(bar.serverNetRxKBps) + "    " + root.fmtBitrate(bar.serverNetTxKBps)
+                            font.family: "JetBrainsMono Nerd Font"
+                            font.pixelSize: 12
+                            color: root.palette.foreground
                         }
                         Text {
                             visible: bar.hovered === "gpu"
